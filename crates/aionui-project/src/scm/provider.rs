@@ -12,8 +12,8 @@ use async_trait::async_trait;
 
 use super::error::ScmError;
 use super::types::{
-    ContentRef, DiffContent, FileRef, RepoRef, ResolvedRoot, ScmActionOutcome, ScmCapabilities, ScmRepository,
-    ScmStatus,
+    ContentRef, DiffContent, FileRef, RepoRef, ResolvedRoot, ScmActionOutcome, ScmCapabilities, ScmCommitDetails,
+    ScmHistoryResult, ScmRepository, ScmStatus,
 };
 
 /// Neutral source-control operations. Every method here must be expressible for
@@ -103,6 +103,22 @@ pub trait IScmStaging: Send + Sync {
     async fn unstage(&self, repo: &RepoRef, files: &[FileRef]) -> Result<ScmActionOutcome, ScmError>;
 }
 
-/// Commit-graph / history reads. Stage 2 — declared here so adding it later is
-/// an added capability rather than a change to the core contract.
-pub trait IScmHistory: Send + Sync {}
+/// Commit-graph / history reads.
+#[async_trait]
+pub trait IScmHistory: Send + Sync {
+    /// Query commit history for a repository with optional branch filtering and pagination.
+    async fn history(
+        &self,
+        repo: &RepoRef,
+        branch: Option<&str>,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    ) -> Result<ScmHistoryResult, ScmError>;
+
+    /// Read detailed commit node and touched file list for a specific commit id.
+    async fn commit_details(
+        &self,
+        repo: &RepoRef,
+        commit_id: &str,
+    ) -> Result<ScmCommitDetails, ScmError>;
+}

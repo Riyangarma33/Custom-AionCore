@@ -149,11 +149,28 @@ pub(super) fn error_from(id: Option<Value>, err: &ScmError) -> Value {
 
 /// Parse a `ContentRef` from its wire spelling.
 pub(super) fn parse_content_ref(value: &Value) -> Option<ContentRef> {
-    match value.as_str()? {
-        "working" => Some(ContentRef::Working),
-        "committed" => Some(ContentRef::Committed),
-        "staged" => Some(ContentRef::Staged),
-        _ => None,
+    if let Some(s) = value.as_str() {
+        match s {
+            "working" => Some(ContentRef::Working),
+            "committed" => Some(ContentRef::Committed),
+            "staged" => Some(ContentRef::Staged),
+            _ if s.starts_with("commit:") => {
+                let sha = &s["commit:".len()..];
+                if !sha.is_empty() {
+                    Some(ContentRef::Commit(sha.to_owned()))
+                } else {
+                    None
+                }
+            }
+            _ if s.len() >= 7 && s.len() <= 64 && s.chars().all(|c| c.is_ascii_hexdigit()) => {
+                Some(ContentRef::Commit(s.to_owned()))
+            }
+            _ => None,
+        }
+    } else if let Some(obj) = value.as_object() {
+        obj.get("commit").and_then(Value::as_str).map(|sha| ContentRef::Commit(sha.to_owned()))
+    } else {
+        None
     }
 }
 

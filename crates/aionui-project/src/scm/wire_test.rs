@@ -266,6 +266,18 @@ fn content_refs_parse_from_their_wire_spelling() {
     assert_eq!(parse_content_ref(&json!("working")), Some(ContentRef::Working));
     assert_eq!(parse_content_ref(&json!("committed")), Some(ContentRef::Committed));
     assert_eq!(parse_content_ref(&json!("staged")), Some(ContentRef::Staged));
+    assert_eq!(
+        parse_content_ref(&json!("commit:0123456789abcdef")),
+        Some(ContentRef::Commit("0123456789abcdef".to_owned()))
+    );
+    assert_eq!(
+        parse_content_ref(&json!("0123456789abcdef")),
+        Some(ContentRef::Commit("0123456789abcdef".to_owned()))
+    );
+    assert_eq!(
+        parse_content_ref(&json!({ "commit": "fedcba9876543210" })),
+        Some(ContentRef::Commit("fedcba9876543210".to_owned()))
+    );
 }
 
 #[test]

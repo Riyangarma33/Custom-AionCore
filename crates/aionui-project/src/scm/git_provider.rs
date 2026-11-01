@@ -17,11 +17,12 @@ use async_trait::async_trait;
 use git2::{Delta, DiffOptions, ErrorClass, ErrorCode, Repository, Status, StatusOptions, StatusShow, SubmoduleIgnore};
 
 use super::error::ScmError;
-use super::provider::{IScmProvider, IScmStaging};
+use super::provider::{IScmHistory, IScmProvider, IScmStaging};
 use super::trash_sink::{PlatformTrash, TrashSink};
 use super::types::{
-    ContentRef, DiffContent, FileRef, RepoRef, ResolvedRoot, ScmActionFailure, ScmActionOutcome, ScmCapabilities,
-    ScmHead, ScmRepository, ScmRepositoryState, ScmResource, ScmResourceState, ScmStatus,
+    ContentRef, DiffContent, FileRef, RepoRef, ResolvedRoot, ScmActionFailure, ScmActionOutcome, ScmBranchRef,
+    ScmCapabilities, ScmCommitDetails, ScmCommitNode, ScmHead, ScmHistoryResult, ScmRefKind, ScmRefLabel,
+    ScmRepository, ScmRepositoryState, ScmResource, ScmResourceState, ScmStatus,
 };
 
 /// Cap on resources in one status result.
@@ -811,6 +812,26 @@ fn read_at(repo: &Repository, rel: &str, at: ContentRef) -> Result<Option<Vec<u8
                 Err(err) => Err(engine_error("original", &err)),
             }
         }
+        ContentRef::Commit(ref sha) => {
+            let obj = repo
+                .revparse_single(sha)
+                .map_err(|e| engine_error("original", &e))?;
+            let commit = obj
+                .peel_to_commit()
+                .map_err(|e| engine_error("original", &e))?;
+            let tree = commit.tree().map_err(|e| engine_error("original", &e))?;
+            match tree.get_path(path) {
+                Ok(entry) => {
+                    if entry.filemode() == 0o160000 {
+                        return Ok(Some(format!("Subproject commit {}\n", entry.id()).into_bytes()));
+                    }
+                    let blob = repo.find_blob(entry.id()).map_err(|e| engine_error("original", &e))?;
+                    Ok(Some(blob.content().to_vec()))
+                }
+                Err(err) if err.code() == ErrorCode::NotFound => Ok(None),
+                Err(err) => Err(engine_error("original", &err)),
+            }
+        }
     }
 }
 
@@ -1083,7 +1104,7 @@ where
 /// git has a staging area, so `Staged` is always allowed here; the check exists
 /// so the rule lives with the contract rather than only in a provider that
 /// happens to support it.
-fn check_anchor(caps: ScmCapabilities, anchor: ContentRef) -> Result<(), ScmError> {
+fn check_anchor(caps: ScmCapabilities, anchor: &ContentRef) -> Result<(), ScmError> {
     if matches!(anchor, ContentRef::Staged) && !caps.staging {
         return Err(ScmError::unsupported_staged_anchor());
     }
@@ -1100,9 +1121,7 @@ impl IScmProvider for GitScmProvider {
         ScmCapabilities {
             staging: true,
             local_branches: true,
-            // Stage 2: the engine could serve these (revwalk / network), but the
-            // contract must not advertise what the protocol does not expose yet.
-            history_graph: false,
+            history_graph: true,
             remote_ops: false,
         }
     }
@@ -1304,15 +1323,15 @@ impl IScmProvider for GitScmProvider {
         from: ContentRef,
         to: ContentRef,
     ) -> Result<DiffContent, ScmError> {
-        check_anchor(self.capabilities(), from)?;
-        check_anchor(self.capabilities(), to)?;
+        check_anchor(self.capabilities(), &from)?;
+        check_anchor(self.capabilities(), &to)?;
         let entry = self.entry(repo)?;
         let rel = self.repo_relative(&entry, &file.relative_path).to_owned();
         with_repo(entry.workdir, "diff", move |r| diff_between(r, &rel, from, to)).await
     }
 
     async fn original(&self, repo: &RepoRef, file: &FileRef, at: ContentRef) -> Result<Option<Vec<u8>>, ScmError> {
-        check_anchor(self.capabilities(), at)?;
+        check_anchor(self.capabilities(), &at)?;
         let entry = self.entry(repo)?;
         let rel = self.repo_relative(&entry, &file.relative_path).to_owned();
         with_repo(entry.workdir, "original", move |r| read_at(r, &rel, at)).await
@@ -1330,6 +1349,10 @@ impl IScmProvider for GitScmProvider {
     }
 
     fn staging(&self) -> Option<&dyn IScmStaging> {
+        Some(self)
+    }
+
+    fn history(&self) -> Option<&dyn IScmHistory> {
         Some(self)
     }
 }
@@ -1437,6 +1460,302 @@ impl IScmStaging for GitScmProvider {
         })
         .await?;
         outcome_of(files, failed)
+    }
+}
+
+/// Collect structured commit history using Revwalk.
+fn collect_history(
+    repo: &Repository,
+    branch: Option<&str>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> Result<ScmHistoryResult, ScmError> {
+    let head = repo.head().ok();
+    let head_oid = head.as_ref().and_then(|h| h.target());
+    let current_branch = head.as_ref().and_then(|h| {
+        if h.is_branch() {
+            h.shorthand().ok().map(str::to_owned)
+        } else {
+            None
+        }
+    });
+
+    let mut branches = Vec::new();
+    if let Ok(branch_iter) = repo.branches(None) {
+        for item in branch_iter.flatten() {
+            let (b, b_type) = item;
+            let name = b.name().ok().flatten().unwrap_or("").to_owned();
+            if name.is_empty() {
+                continue;
+            }
+            let is_remote = matches!(b_type, git2::BranchType::Remote);
+            let is_current = b.is_head();
+            let target_sha = b.get().target().map(|oid| oid.to_string());
+            branches.push(ScmBranchRef {
+                name,
+                is_current,
+                is_remote,
+                target_sha,
+            });
+        }
+    }
+
+    let mut refs_by_oid: std::collections::HashMap<git2::Oid, Vec<ScmRefLabel>> = std::collections::HashMap::new();
+    if let Ok(references) = repo.references() {
+        for reference in references.flatten() {
+            if let Some(target) = reference.target() {
+                let name = reference.shorthand().unwrap_or("").to_owned();
+                if name.is_empty() {
+                    continue;
+                }
+                let kind = if reference.is_branch() {
+                    ScmRefKind::Branch
+                } else if reference.is_remote() {
+                    ScmRefKind::Remote
+                } else if reference.is_tag() {
+                    ScmRefKind::Tag
+                } else {
+                    continue;
+                };
+                let is_head = head_oid == Some(target);
+                refs_by_oid.entry(target).or_default().push(ScmRefLabel {
+                    name,
+                    kind,
+                    is_head: if is_head { Some(true) } else { None },
+                });
+            }
+        }
+    }
+
+    if let Some(oid) = head_oid {
+        let is_detached = head.as_ref().map(|h| !h.is_branch()).unwrap_or(false);
+        if is_detached {
+            refs_by_oid.entry(oid).or_default().push(ScmRefLabel {
+                name: "HEAD".to_owned(),
+                kind: ScmRefKind::Head,
+                is_head: Some(true),
+            });
+        }
+    }
+
+    let mut revwalk = repo.revwalk().map_err(|e| engine_error("history", &e))?;
+    revwalk
+        .set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
+        .map_err(|e| engine_error("history", &e))?;
+
+    match branch {
+        Some("all") => {
+            let _ = revwalk.push_glob("refs/heads/*");
+            let _ = revwalk.push_glob("refs/remotes/*");
+            let _ = revwalk.push_head();
+        }
+        Some(b) if !b.is_empty() && b != "HEAD" => {
+            let pushed = revwalk
+                .push_ref(&format!("refs/heads/{b}"))
+                .or_else(|_| revwalk.push_ref(&format!("refs/remotes/{b}")))
+                .or_else(|_| {
+                    let obj = repo.revparse_single(b)?;
+                    revwalk.push(obj.id())
+                });
+            if pushed.is_err() {
+                let _ = revwalk.push_head();
+            }
+        }
+        _ => {
+            let _ = revwalk.push_head();
+        }
+    }
+
+    let offset = offset.unwrap_or(0);
+    let limit = limit.unwrap_or(50);
+
+    let mut all_oids = Vec::new();
+    for oid_res in revwalk {
+        if let Ok(oid) = oid_res {
+            all_oids.push(oid);
+        }
+    }
+
+    let total = all_oids.len();
+    let page_oids = all_oids.into_iter().skip(offset).take(limit);
+
+    let mut commits = Vec::new();
+    for oid in page_oids {
+        if let Ok(commit) = repo.find_commit(oid) {
+            let sha = oid.to_string();
+            let short_sha = if sha.len() >= 7 { sha[..7].to_owned() } else { sha.clone() };
+            let author = commit.author();
+            let committer = commit.committer();
+            let parents = commit.parent_ids().map(|id| id.to_string()).collect();
+            let refs = refs_by_oid.get(&oid).cloned().unwrap_or_default();
+            let is_head = head_oid == Some(oid);
+
+            commits.push(ScmCommitNode {
+                sha,
+                short_sha,
+                author_name: author.name().unwrap_or("").to_owned(),
+                author_email: author.email().unwrap_or("").to_owned(),
+                author_timestamp: author.when().seconds(),
+                committer_name: committer.name().unwrap_or("").to_owned(),
+                committer_email: committer.email().unwrap_or("").to_owned(),
+                committer_timestamp: committer.when().seconds(),
+                subject: commit.summary().ok().flatten().unwrap_or("").to_owned(),
+                message: commit.message().unwrap_or("").to_owned(),
+                parents,
+                refs,
+                is_head,
+            });
+        }
+    }
+
+    Ok(ScmHistoryResult {
+        commits,
+        total: Some(total),
+        branches,
+        current_branch,
+    })
+}
+
+/// Collect commit node and changed files for a specific commit.
+fn collect_commit_details(
+    repo: &Repository,
+    commit_id: &str,
+) -> Result<ScmCommitDetails, ScmError> {
+    let obj = repo.revparse_single(commit_id).map_err(|e| engine_error("commitDetails", &e))?;
+    let commit = obj.peel_to_commit().map_err(|e| engine_error("commitDetails", &e))?;
+    let oid = commit.id();
+    let sha = oid.to_string();
+    let short_sha = if sha.len() >= 7 { sha[..7].to_owned() } else { sha.clone() };
+
+    let head_oid = repo.head().ok().and_then(|h| h.target());
+    let author = commit.author();
+    let committer = commit.committer();
+    let parents = commit.parent_ids().map(|id| id.to_string()).collect();
+
+    let mut refs = Vec::new();
+    if let Ok(references) = repo.references() {
+        for reference in references.flatten() {
+            if reference.target() == Some(oid) {
+                let name = reference.shorthand().unwrap_or("").to_owned();
+                if !name.is_empty() {
+                    let kind = if reference.is_branch() {
+                        ScmRefKind::Branch
+                    } else if reference.is_remote() {
+                        ScmRefKind::Remote
+                    } else if reference.is_tag() {
+                        ScmRefKind::Tag
+                    } else {
+                        continue;
+                    };
+                    refs.push(ScmRefLabel {
+                        name,
+                        kind,
+                        is_head: if head_oid == Some(oid) { Some(true) } else { None },
+                    });
+                }
+            }
+        }
+    }
+
+    let node = ScmCommitNode {
+        sha,
+        short_sha,
+        author_name: author.name().unwrap_or("").to_owned(),
+        author_email: author.email().unwrap_or("").to_owned(),
+        author_timestamp: author.when().seconds(),
+        committer_name: committer.name().unwrap_or("").to_owned(),
+        committer_email: committer.email().unwrap_or("").to_owned(),
+        committer_timestamp: committer.when().seconds(),
+        subject: commit.summary().ok().flatten().unwrap_or("").to_owned(),
+        message: commit.message().unwrap_or("").to_owned(),
+        parents,
+        refs,
+        is_head: head_oid == Some(oid),
+    };
+
+    let parent = commit.parent(0).ok();
+    let parent_tree = parent.as_ref().and_then(|p| p.tree().ok());
+    let tree = commit.tree().map_err(|e| engine_error("commitDetails", &e))?;
+
+    let mut diff_opts = git2::DiffOptions::new();
+    let mut diff = repo
+        .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut diff_opts))
+        .map_err(|e| engine_error("commitDetails", &e))?;
+
+    let mut find_opts = git2::DiffFindOptions::new();
+    find_opts.renames(true);
+    let _ = diff.find_similar(Some(&mut find_opts));
+
+    let mut files = Vec::new();
+    for delta in diff.deltas() {
+        let (state, rename_from) = match delta.status() {
+            git2::Delta::Added => (ScmResourceState::Created, None),
+            git2::Delta::Deleted => (ScmResourceState::Deleted, None),
+            git2::Delta::Modified => (ScmResourceState::Modified, None),
+            git2::Delta::Renamed => {
+                let from = delta.old_file().path().and_then(|p| p.to_str()).map(str::to_owned);
+                (ScmResourceState::Renamed, from)
+            }
+            git2::Delta::Copied => (ScmResourceState::Created, None),
+            git2::Delta::Typechange => (ScmResourceState::Modified, None),
+            git2::Delta::Conflicted => (ScmResourceState::Conflicted, None),
+            _ => (ScmResourceState::Modified, None),
+        };
+
+        let repo_rel = delta
+            .new_file()
+            .path()
+            .or_else(|| delta.old_file().path())
+            .and_then(|p| p.to_str())
+            .unwrap_or("")
+            .to_owned();
+
+        files.push(ScmResource {
+            file: FileRef {
+                pe_id: String::new(),
+                relative_path: repo_rel.clone(),
+            },
+            repo_relative_path: repo_rel,
+            state,
+            staged: None,
+            rename_from,
+        });
+    }
+
+    Ok(ScmCommitDetails {
+        commit: node,
+        files,
+    })
+}
+
+#[async_trait]
+impl IScmHistory for GitScmProvider {
+    async fn history(
+        &self,
+        repo: &RepoRef,
+        branch: Option<&str>,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    ) -> Result<ScmHistoryResult, ScmError> {
+        let entry = self.entry(repo)?;
+        let branch = branch.map(str::to_owned);
+        with_repo(entry.workdir, "history", move |r| {
+            collect_history(r, branch.as_deref(), limit, offset)
+        })
+        .await
+    }
+
+    async fn commit_details(
+        &self,
+        repo: &RepoRef,
+        commit_id: &str,
+    ) -> Result<ScmCommitDetails, ScmError> {
+        let entry = self.entry(repo)?;
+        let commit_id = commit_id.to_owned();
+        with_repo(entry.workdir, "commitDetails", move |r| {
+            collect_commit_details(r, &commit_id)
+        })
+        .await
     }
 }
 

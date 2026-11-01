@@ -174,6 +174,8 @@ impl ScmActor {
             "scm/status" => self.status(user_id, params).await,
             "scm/diff" => self.diff(user_id, params).await,
             "scm/original" => self.original(user_id, params).await,
+            "scm/history" => self.history(user_id, params).await,
+            "scm/commitDetails" => self.commit_details(user_id, params).await,
             "scm/stage" => self.stage(user_id, params, true).await,
             "scm/unstage" => self.stage(user_id, params, false).await,
             "scm/discard" => self.discard(user_id, params).await,
@@ -338,6 +340,29 @@ impl ScmActor {
             },
             None => json!({}),
         })
+    }
+
+    async fn history(&self, user_id: &str, params: Value) -> Result<Value, ScmError> {
+        let repo = Self::repo_of(&params)?;
+        self.authorize(user_id, &repo, FileOp::Browse).await?;
+        let branch = params.get("branch").and_then(Value::as_str);
+        let limit = params.get("limit").and_then(Value::as_u64).map(|n| n as usize);
+        let offset = params.get("offset").and_then(Value::as_u64).map(|n| n as usize);
+
+        let res = self.runtime.history(&repo, branch, limit, offset).await?;
+        Ok(serde_json::to_value(&res).unwrap_or_else(|_| json!({})))
+    }
+
+    async fn commit_details(&self, user_id: &str, params: Value) -> Result<Value, ScmError> {
+        let repo = Self::repo_of(&params)?;
+        self.authorize(user_id, &repo, FileOp::Browse).await?;
+        let commit_id = params
+            .get("commit_id")
+            .and_then(Value::as_str)
+            .ok_or(ScmError::InvalidParams { what: "commit_id" })?;
+
+        let res = self.runtime.commit_details(&repo, commit_id).await?;
+        Ok(serde_json::to_value(&res).unwrap_or_else(|_| json!({})))
     }
 
     async fn stage(&self, user_id: &str, params: Value, stage: bool) -> Result<Value, ScmError> {

@@ -31,7 +31,7 @@ use tokio::sync::{Mutex, RwLock};
 use super::error::ScmError;
 use super::git_provider::GitScmProvider;
 use super::provider::IScmProvider;
-use super::types::{FileRef, RepoRef, ResolvedRoot, ScmRepository, ScmStatus};
+use super::types::{FileRef, RepoRef, ResolvedRoot, ScmCommitDetails, ScmHistoryResult, ScmRepository, ScmStatus};
 use super::watch::GitWatcher;
 
 /// Per-repository state. Thin by design (see module docs).
@@ -389,6 +389,54 @@ impl ScmRuntime {
         drop(guard);
         let status = self.refresh(repo).await?;
         Ok((produced, status))
+    }
+
+    /// Read commit history via the provider's history sub-trait.
+    pub(super) async fn history(
+        &self,
+        repo: &RepoRef,
+        branch: Option<&str>,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    ) -> Result<ScmHistoryResult, ScmError> {
+        let history = self
+            .provider
+            .history()
+            .ok_or_else(|| ScmError::CapabilityUnsupported {
+                capability: "history_graph",
+            })?;
+        history.history(repo, branch, limit, offset).await
+    }
+
+    /// Read commit details and assemble project-explorer identity for touched files.
+    pub(super) async fn commit_details(
+        &self,
+        repo: &RepoRef,
+        commit_id: &str,
+    ) -> Result<ScmCommitDetails, ScmError> {
+        let history = self
+            .provider
+            .history()
+            .ok_or_else(|| ScmError::CapabilityUnsupported {
+                capability: "history_graph",
+            })?;
+        let mut details = history.commit_details(repo, commit_id).await?;
+        let pe_id = self.pe_id_of(repo).await?;
+        let repo_rel = self.repo_rel_path_of(repo).await?;
+
+        for resource in &mut details.files {
+            let rel = if repo_rel.is_empty() {
+                resource.repo_relative_path.clone()
+            } else {
+                format!("{repo_rel}/{}", resource.repo_relative_path)
+            };
+            resource.file = FileRef {
+                pe_id: pe_id.clone(),
+                relative_path: rel,
+            };
+        }
+
+        Ok(details)
     }
 
     /// Whether a repository's metadata watch is armed. For tests that must verify

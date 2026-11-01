@@ -66,16 +66,89 @@ pub struct ResolvedRoot {
 /// Neutral content anchor: which version of a file to read or compare.
 ///
 /// Providers map these onto their own version concepts (git: `Working` → work
-/// tree, `Committed` → HEAD, `Staged` → index). `Working` and `Committed` exist
-/// for every provider; `Staged` is only meaningful when
-/// [`ScmCapabilities::staging`] is set, and providers without a staging area
+/// tree, `Committed` → HEAD, `Staged` → index, `Commit(sha)` → arbitrary revision).
+/// `Working` and `Committed` exist for every provider; `Staged` is only meaningful
+/// when [`ScmCapabilities::staging`] is set, and providers without a staging area
 /// must reject it (see [`super::error::ScmError::CapabilityUnsupported`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContentRef {
     Working,
     Committed,
     Staged,
+    Commit(String),
+}
+
+impl Serialize for ContentRef {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            ContentRef::Working => serializer.serialize_str("working"),
+            ContentRef::Committed => serializer.serialize_str("committed"),
+            ContentRef::Staged => serializer.serialize_str("staged"),
+            ContentRef::Commit(sha) => serializer.serialize_str(&format!("commit:{sha}")),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ContentRef {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ContentRefVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ContentRefVisitor {
+            type Value = ContentRef;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a content ref ('working', 'committed', 'staged', or commit sha)")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<ContentRef, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "working" => Ok(ContentRef::Working),
+                    "committed" => Ok(ContentRef::Committed),
+                    "staged" => Ok(ContentRef::Staged),
+                    _ if value.starts_with("commit:") => {
+                        let sha = &value["commit:".len()..];
+                        if !sha.is_empty() {
+                            Ok(ContentRef::Commit(sha.to_owned()))
+                        } else {
+                            Err(E::custom("empty commit sha"))
+                        }
+                    }
+                    _ if value.len() >= 7 && value.len() <= 64 && value.chars().all(|c| c.is_ascii_hexdigit()) => {
+                        Ok(ContentRef::Commit(value.to_owned()))
+                    }
+                    _ => Err(E::custom(format!("unknown content ref: {value}"))),
+                }
+            }
+
+            fn visit_map<M>(self, mut access: M) -> Result<ContentRef, M::Error>
+            where
+                M: serde::de::MapAccess<'de>,
+            {
+                let mut commit_sha = None;
+                while let Some((key, val)) = access.next_entry::<String, String>()? {
+                    if key == "commit" {
+                        commit_sha = Some(val);
+                    }
+                }
+                if let Some(sha) = commit_sha {
+                    Ok(ContentRef::Commit(sha))
+                } else {
+                    Err(serde::de::Error::custom("expected object with 'commit' field"))
+                }
+            }
+        }
+
+        deserializer.deserialize_any(ContentRefVisitor)
+    }
 }
 
 /// Optional capabilities a provider declares support for.
@@ -307,4 +380,69 @@ pub struct DiffContent {
     pub binary: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+}
+
+/// Ref label kind (branch, remote-tracking branch, tag, or HEAD).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScmRefKind {
+    Branch,
+    Remote,
+    Tag,
+    Head,
+}
+
+/// One ref label attached to a commit in the history graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmRefLabel {
+    pub name: String,
+    pub kind: ScmRefKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_head: Option<bool>,
+}
+
+/// A branch descriptor surfaced in history queries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmBranchRef {
+    pub name: String,
+    pub is_current: bool,
+    pub is_remote: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_sha: Option<String>,
+}
+
+/// One commit node in the history DAG.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmCommitNode {
+    pub sha: String,
+    pub short_sha: String,
+    pub author_name: String,
+    pub author_email: String,
+    pub author_timestamp: i64,
+    pub committer_name: String,
+    pub committer_email: String,
+    pub committer_timestamp: i64,
+    pub subject: String,
+    pub message: String,
+    pub parents: Vec<String>,
+    pub refs: Vec<ScmRefLabel>,
+    pub is_head: bool,
+}
+
+/// Outcome of querying commit history for a repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmHistoryResult {
+    pub commits: Vec<ScmCommitNode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
+    pub branches: Vec<ScmBranchRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_branch: Option<String>,
+}
+
+/// Detailed information for one commit: the commit node and the files touched.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmCommitDetails {
+    pub commit: ScmCommitNode,
+    pub files: Vec<ScmResource>,
 }

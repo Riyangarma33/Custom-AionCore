@@ -870,15 +870,15 @@ fn staged_anchor_is_refused_without_the_staging_capability() {
         remote_ops: false,
     };
 
-    let err = check_anchor(caps, ContentRef::Staged).expect_err("staged anchor needs staging");
+    let err = check_anchor(caps, &ContentRef::Staged).expect_err("staged anchor needs staging");
     assert!(
         matches!(err, ScmError::CapabilityUnsupported { capability: "staging" }),
         "got {err:?}"
     );
 
     // The anchors every provider has must stay available.
-    check_anchor(caps, ContentRef::Working).expect("working is universal");
-    check_anchor(caps, ContentRef::Committed).expect("committed is universal");
+    check_anchor(caps, &ContentRef::Working).expect("working is universal");
+    check_anchor(caps, &ContentRef::Committed).expect("committed is universal");
 }
 
 /// The stale-index fallback: with a read-only `.git` and a stale index, index
@@ -2930,4 +2930,164 @@ async fn nested_submodule_file_diff_stage_and_discard() {
         "hello\n",
         "file content reverted to committed content"
     );
+}
+
+#[tokio::test]
+async fn history_returns_linear_commits_in_topological_order() {
+    let dir = TempDir::new().expect("tempdir");
+    let repo = init_repo(dir.path());
+    write(dir.path(), "a.txt", "one\n");
+    let c1 = commit_all(&repo, "feat: first commit");
+    write(dir.path(), "b.txt", "two\n");
+    let c2 = commit_all(&repo, "feat: second commit");
+
+    let provider = GitScmProvider::new();
+    let root = root_at("pe1", dir.path(), "test-repo");
+    let repos = provider.discover(&root).await.expect("discover ok");
+    let repo_ref = RepoRef {
+        repo_id: repos[0].repo_id.clone(),
+    };
+
+    let history = provider.history().expect("history capability supported");
+    let res = history
+        .history(&repo_ref, None, None, None)
+        .await
+        .expect("history ok");
+
+    assert_eq!(res.commits.len(), 2);
+    assert_eq!(res.total, Some(2));
+    assert_eq!(res.commits[0].sha, c2.to_string());
+    assert_eq!(res.commits[0].subject, "feat: second commit");
+    assert!(res.commits[0].is_head);
+    assert_eq!(res.commits[0].parents, vec![c1.to_string()]);
+
+    assert_eq!(res.commits[1].sha, c1.to_string());
+    assert_eq!(res.commits[1].subject, "feat: first commit");
+    assert!(!res.commits[1].is_head);
+    assert!(res.commits[1].parents.is_empty());
+}
+
+#[tokio::test]
+async fn history_and_diff_with_content_ref_commit() {
+    let dir = TempDir::new().expect("tempdir");
+    let repo = init_repo(dir.path());
+    write(dir.path(), "file.txt", "line 1\n");
+    let c1 = commit_all(&repo, "initial");
+    write(dir.path(), "file.txt", "line 1\nline 2\n");
+    let c2 = commit_all(&repo, "updated");
+
+    let provider = GitScmProvider::new();
+    let root = root_at("pe1", dir.path(), "test-repo");
+    let repos = provider.discover(&root).await.expect("discover ok");
+    let repo_ref = RepoRef {
+        repo_id: repos[0].repo_id.clone(),
+    };
+
+    let file = FileRef {
+        pe_id: "pe1".to_owned(),
+        relative_path: "file.txt".to_owned(),
+    };
+
+    // Diff between arbitrary historical commits
+    let diff = provider
+        .diff(
+            &repo_ref,
+            &file,
+            ContentRef::Commit(c1.to_string()),
+            ContentRef::Commit(c2.to_string()),
+        )
+        .await
+        .expect("diff ok");
+
+    let patch = diff.patch.expect("patch present");
+    assert!(patch.contains("+line 2"));
+
+    // Read original at a commit
+    let orig = provider
+        .original(&repo_ref, &file, ContentRef::Commit(c1.to_string()))
+        .await
+        .expect("original ok");
+    assert_eq!(orig, Some(b"line 1\n".to_vec()));
+
+    // Commit details
+    let history = provider.history().expect("history supported");
+    let details = history
+        .commit_details(&repo_ref, &c2.to_string())
+        .await
+        .expect("details ok");
+
+    assert_eq!(details.commit.sha, c2.to_string());
+    assert_eq!(details.files.len(), 1);
+    assert_eq!(details.files[0].repo_relative_path, "file.txt");
+    assert_eq!(details.files[0].state, ScmResourceState::Modified);
+}
+
+#[tokio::test]
+async fn history_multi_branch_merge_topology_and_pagination() {
+    let dir = TempDir::new().expect("tempdir");
+    let repo = init_repo(dir.path());
+    write(dir.path(), "main.txt", "initial\n");
+    let c1 = commit_all(&repo, "commit 1");
+
+    // Create branch feat and commit on it
+    let commit_obj = repo.find_commit(c1).expect("find commit 1");
+    let branch = repo.branch("feat", &commit_obj, false).expect("create branch feat");
+    drop(branch);
+
+    // Commit on main
+    write(dir.path(), "main.txt", "initial\nmain edit\n");
+    let c2 = commit_all(&repo, "commit 2 on main");
+
+    // Checkout feat and commit
+    repo.set_head("refs/heads/feat").expect("checkout feat");
+    repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .expect("checkout feat workdir");
+    write(dir.path(), "feat.txt", "feat file\n");
+    let c3 = commit_all(&repo, "commit 3 on feat");
+
+    // Switch back to main and create merge commit
+    repo.set_head("refs/heads/master").or_else(|_| repo.set_head("refs/heads/main")).expect("checkout main");
+    repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .expect("checkout main workdir");
+    write(dir.path(), "feat.txt", "feat file\n");
+    let mut index = repo.index().expect("index");
+    index
+        .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+        .expect("add all");
+    index.write().expect("write index");
+    let tree_id = index.write_tree().expect("write tree");
+    let tree = repo.find_tree(tree_id).expect("find tree");
+    let sig = repo.signature().expect("sig");
+    let p_main = repo.find_commit(c2).expect("find c2");
+    let p_feat = repo.find_commit(c3).expect("find c3");
+    let c_merge = repo
+        .commit(Some("HEAD"), &sig, &sig, "merge feat into main", &tree, &[&p_main, &p_feat])
+        .expect("merge commit");
+
+    let provider = GitScmProvider::new();
+    let root = root_at("pe1", dir.path(), "test-repo");
+    let repos = provider.discover(&root).await.expect("discover ok");
+    let repo_ref = RepoRef {
+        repo_id: repos[0].repo_id.clone(),
+    };
+
+    let history = provider.history().expect("history supported");
+    let res = history
+        .history(&repo_ref, Some("all"), None, None)
+        .await
+        .expect("history ok");
+
+    assert_eq!(res.commits.len(), 4);
+    assert_eq!(res.commits[0].sha, c_merge.to_string());
+    assert_eq!(res.commits[0].parents.len(), 2);
+    assert_eq!(res.commits[0].parents[0], c2.to_string());
+    assert_eq!(res.commits[0].parents[1], c3.to_string());
+
+    // Test pagination: limit 2, offset 1
+    let paged = history
+        .history(&repo_ref, Some("all"), Some(2), Some(1))
+        .await
+        .expect("paged ok");
+    assert_eq!(paged.commits.len(), 2);
+    assert_eq!(paged.total, Some(4));
 }
