@@ -2065,6 +2065,64 @@ mod tests {
             .unwrap();
     }
 
+    /// P5: the repository builds its SET clause from the `Option` fields, so
+    /// `updated_at: None` must leave the column untouched while a sibling
+    /// field (`extra`) still persists. Confirms the service's `touch: false`
+    /// opt-out actually preserves the activity time at the SQL layer rather
+    /// than relying on the mock's behaviour.
+    #[tokio::test]
+    async fn update_none_updated_at_preserves_column_while_merging_extra() {
+        let (repo, _db) = setup().await;
+        let conv = sample_conversation(SYSTEM_USER_ID);
+        repo.create(&conv).await.unwrap();
+
+        // Rewind the activity time to a known sentinel far from `now_ms()`,
+        // so "unchanged" can be told apart from "bumped to now" unambiguously.
+        const SENTINEL: TimestampMs = 1_234_567;
+        repo.update(
+            &conv.user_id,
+            &conv.id,
+            &ConversationRowUpdate {
+                updated_at: Some(SENTINEL),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(repo.get(&conv.user_id, &conv.id).await.unwrap().unwrap().updated_at, SENTINEL);
+
+        // A presentation-only write: merge `extra`, pass `updated_at: None`.
+        repo.update(
+            &conv.user_id,
+            &conv.id,
+            &ConversationRowUpdate {
+                extra: Some(r#"{"workspace":"/home/user/project","group_id":"folder-1"}"#.to_string()),
+                updated_at: None,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let found = repo.get(&conv.user_id, &conv.id).await.unwrap().unwrap();
+        assert!(found.extra.contains("folder-1"), "extra must be written: {found:?}");
+        assert_eq!(found.updated_at, SENTINEL, "updated_at: None must leave the column untouched");
+
+        // And the positive control: `updated_at: Some` does write the column.
+        const ADVANCED: TimestampMs = SENTINEL + 5000;
+        repo.update(
+            &conv.user_id,
+            &conv.id,
+            &ConversationRowUpdate {
+                updated_at: Some(ADVANCED),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(repo.get(&conv.user_id, &conv.id).await.unwrap().unwrap().updated_at, ADVANCED);
+    }
+
     #[tokio::test]
     async fn delete_conversation() {
         let (repo, _db) = setup().await;

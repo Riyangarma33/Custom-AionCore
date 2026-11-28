@@ -173,6 +173,24 @@ pub struct UpdateConversationRequest {
     pub pinned: Option<bool>,
     pub model: Option<ProviderWithModel>,
     pub extra: Option<serde_json::Value>,
+    /// Whether this PATCH advances the conversation's `updated_at` activity
+    /// timestamp. Presentation-only writes — folder reorganisation via
+    /// `extra.group_id`, pinned-list reordering — send `false` so the sidebar,
+    /// which sorts conversations and projects by `updated_at`
+    /// (`getActivityTime`), does not float a project the user merely reorganised.
+    ///
+    /// **Defaults to `true`**, so every existing caller (pin, rename, model)
+    /// keeps today's byte-for-byte behaviour and old clients are unaffected.
+    /// A bare `#[serde(default)]` would yield `false` and silently opt every
+    /// legacy payload out of the bump — the opposite of the intent — hence the
+    /// explicit default fn (same reasoning as
+    /// `SystemSettingsResponse::cross_session_message_enabled`).
+    #[serde(default = "default_touch")]
+    pub touch: bool,
+}
+
+fn default_touch() -> bool {
+    true
 }
 
 /// Body for `POST /api/conversations/clone`.
@@ -660,6 +678,26 @@ mod tests {
         assert!(req.pinned.is_none());
         assert!(req.model.is_none());
         assert!(req.extra.is_none());
+        // Absent `touch` defaults to TRUE: every existing caller (old clients,
+        // pin/rename/model) keeps the activity bump byte-for-byte.
+        assert!(req.touch, "missing `touch` must default to true");
+    }
+
+    #[test]
+    fn deserialize_update_request_touch_false() {
+        // The presentation-only opt-out: an explicit `touch: false` must parse
+        // so the service can skip the `updated_at` bump.
+        let raw = json!({ "extra": { "group_id": "folder-1" }, "touch": false });
+        let req: UpdateConversationRequest = serde_json::from_value(raw).unwrap();
+        assert!(!req.touch);
+        assert_eq!(req.extra.as_ref().unwrap()["group_id"], "folder-1");
+    }
+
+    #[test]
+    fn deserialize_update_request_touch_true_explicit() {
+        let raw = json!({ "extra": { "group_id": "folder-1" }, "touch": true });
+        let req: UpdateConversationRequest = serde_json::from_value(raw).unwrap();
+        assert!(req.touch);
     }
 
     #[test]
@@ -704,6 +742,7 @@ mod tests {
         assert!(req.pinned.is_none());
         assert!(req.model.is_none());
         assert!(req.extra.is_none());
+        assert!(req.touch, "empty body must default `touch` to true");
     }
 
     #[test]

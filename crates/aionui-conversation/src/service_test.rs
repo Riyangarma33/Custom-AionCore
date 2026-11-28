@@ -2609,6 +2609,57 @@ async fn update_extra_merge() {
     assert_eq!(updated.extra["contextFileName"], "ctx.md");
 }
 
+/// P5 half 1: a presentation-only write (`touch: false`) merges `extra` but must
+/// NOT advance `updated_at` — the sidebar sorts by it, so a folder move must not
+/// float the project. The seeded row carries `updated_at: 1` (far from
+/// `now_ms()`), so "still 1" is an unambiguous proof the column was untouched,
+/// and the WS `listChanged` must still fire so the sidebar refreshes.
+#[tokio::test]
+async fn update_touch_false_preserves_updated_at_and_merges_extra() {
+    let (svc, broadcaster, repo, task_mgr) = make_service();
+    let row = insert_conversation_with_type(&repo, "user_1", AgentType::Acp).await;
+    assert_eq!(row.updated_at, 1, "seed row starts at a stale activity time");
+    broadcaster.take_events(); // clear any setup events
+
+    let update_req: UpdateConversationRequest =
+        serde_json::from_value(json!({ "extra": { "group_id": "folder-1" }, "touch": false })).unwrap();
+    let updated = svc.update("user_1", &row.id, update_req, &task_mgr).await.unwrap();
+
+    // extra merged (presentation write persisted)…
+    assert_eq!(updated.extra["group_id"], "folder-1");
+    assert_eq!(updated.extra["workspace"], ensure_test_workspace_path());
+    // …but the activity column is left untouched.
+    assert_eq!(updated.modified_at, 1, "touch:false must not bump updated_at");
+    assert_eq!(get_row(&repo, "user_1", &row.id).await.updated_at, 1);
+
+    // The sidebar still needs the refresh: listChanged fired even with touch off.
+    let events = broadcaster.take_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].name, "conversation.listChanged");
+    assert_eq!(events[0].data["action"], "updated");
+    assert_eq!(events[0].data["conversation_id"], row.id);
+}
+
+/// Guard-rail: the default (`touch` absent → true) still bumps `updated_at`, so
+/// real activity (and legacy clients that never send the flag) keeps reordering
+/// the sidebar exactly as before.
+#[tokio::test]
+async fn update_default_touch_bumps_updated_at() {
+    let (svc, _broadcaster, repo, task_mgr) = make_service();
+    let row = insert_conversation_with_type(&repo, "user_1", AgentType::Acp).await;
+    assert_eq!(row.updated_at, 1);
+
+    // No `touch` key at all — the old-caller contract: behaves byte-for-byte as
+    // before the flag existed (bump).
+    let update_req: UpdateConversationRequest =
+        serde_json::from_value(json!({ "extra": { "group_id": "folder-1" } })).unwrap();
+    let updated = svc.update("user_1", &row.id, update_req, &task_mgr).await.unwrap();
+
+    assert_eq!(updated.extra["group_id"], "folder-1");
+    assert!(updated.modified_at > 1, "a default update must bump updated_at");
+    assert_eq!(get_row(&repo, "user_1", &row.id).await.updated_at, updated.modified_at);
+}
+
 #[tokio::test]
 async fn update_model() {
     let (svc, _broadcaster, _repo, task_mgr) = make_service();
@@ -5592,6 +5643,8 @@ async fn update_aionrs_model_updates_assistant_preference_only_when_snapshot_mod
                 name_source: None,
                 extra: None,
                 pinned: None,
+                // Default activity behaviour must survive a model change.
+                touch: true,
             },
             &(task_mgr.clone() as Arc<dyn IWorkerTaskManager>),
         )
@@ -5666,6 +5719,8 @@ async fn update_aionrs_model_updates_assistant_preference_only_when_snapshot_mod
                 name_source: None,
                 extra: None,
                 pinned: None,
+                // Default activity behaviour must survive a model change.
+                touch: true,
             },
             &(task_mgr as Arc<dyn IWorkerTaskManager>),
         )

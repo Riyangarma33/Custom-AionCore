@@ -2421,7 +2421,13 @@ impl ConversationService {
             model: model_json,
             extra: merged_extra,
             status: None,
-            updated_at: Some(now),
+            // Presentation-only writes (folder `extra.group_id`, sort-order)
+            // opt out of the activity bump via `touch: false`; the sidebar
+            // sorts by `updated_at`, so skipping it keeps a reorganised project
+            // from floating to the top. `None` leaves the column untouched in
+            // the repository's dynamic SET builder. Pin/rename/model keep the
+            // bump (default `touch: true`) — those are real user activity.
+            updated_at: if req.touch { Some(now) } else { None },
             project_id: None,
             folder_id: None,
             name_source,
