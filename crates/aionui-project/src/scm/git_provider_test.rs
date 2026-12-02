@@ -2948,7 +2948,7 @@ async fn history_returns_linear_commits_in_topological_order() {
         repo_id: repos[0].repo_id.clone(),
     };
 
-    let history = provider.history().expect("history capability supported");
+    let history = crate::scm::IScmProvider::history(&provider).expect("history capability supported");
     let res = history
         .history(&repo_ref, None, None, None)
         .await
@@ -3010,7 +3010,7 @@ async fn history_and_diff_with_content_ref_commit() {
     assert_eq!(orig, Some(b"line 1\n".to_vec()));
 
     // Commit details
-    let history = provider.history().expect("history supported");
+    let history = crate::scm::IScmProvider::history(&provider).expect("history supported");
     let details = history
         .commit_details(&repo_ref, &c2.to_string())
         .await
@@ -3071,7 +3071,7 @@ async fn history_multi_branch_merge_topology_and_pagination() {
         repo_id: repos[0].repo_id.clone(),
     };
 
-    let history = provider.history().expect("history supported");
+    let history = crate::scm::IScmProvider::history(&provider).expect("history supported");
     let res = history
         .history(&repo_ref, Some("all"), None, None)
         .await

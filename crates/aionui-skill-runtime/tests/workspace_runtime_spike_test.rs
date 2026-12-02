@@ -24,14 +24,14 @@ async fn preflight_spike_runtime_cli_and_load_skill_bodies_match() {
     let live_fixture = Path::new("/home/aionui/Projects/ICS/ms-ops/.claude/skills/ops-aws");
     let tmp = TempDir::new().unwrap();
     let (ws_dir, skill_name) = if live_fixture.exists() {
-        (Path::new("/home/aionui/Projects/ICS/ms-ops"), "ops-aws")
+        (Path::new("/home/aionui/Projects/ICS/ms-ops").to_path_buf(), "ops-aws")
     } else {
         let ws = tmp.path().join("workspace");
         let skill_dir = ws.join(".claude").join("skills").join("spike-skill");
         fs::create_dir_all(&skill_dir).unwrap();
         let content = "---\nname: spike-skill\ndescription: Spike test skill\n---\n# Spike Body\n\nExecute safely.";
         fs::write(skill_dir.join("SKILL.md"), content).unwrap();
-        (ws.as_path(), "spike-skill")
+        (ws, "spike-skill")
     };
 
     let conv = h

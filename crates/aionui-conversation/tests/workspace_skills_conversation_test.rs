@@ -1,7 +1,7 @@
 //! Integration test for Phase 3.9c & 3.9e: Conversation Lifecycle Workspace Skill Discovery & Slash Commands.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use aionui_ai_agent::{AgentError, IWorkerTaskManager};

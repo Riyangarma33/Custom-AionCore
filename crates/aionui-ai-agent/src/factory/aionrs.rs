@@ -2963,8 +2963,12 @@ mod tests {
             status: Some("finish".to_string()),
             source: Some("aionui".to_string()),
             channel_chat_id: None,
+            pinned: false,
+            pinned_at: None,
             created_at: 1000,
             updated_at: 1000,
+            project_id: None,
+            folder_id: None,
             name_source: None,
         };
         repo.create(&conv).await.unwrap();
@@ -3078,8 +3082,12 @@ mod tests {
             status: Some("finish".to_string()),
             source: Some("aionui".to_string()),
             channel_chat_id: None,
+            pinned: false,
+            pinned_at: None,
             created_at: 1000,
             updated_at: 1000,
+            project_id: None,
+            folder_id: None,
             name_source: None,
         };
         repo.create(&conv).await.unwrap();
@@ -3161,8 +3169,12 @@ mod tests {
             status: Some("finish".to_string()),
             source: Some("aionui".to_string()),
             channel_chat_id: None,
+            pinned: false,
+            pinned_at: None,
             created_at: 1000,
             updated_at: 1000,
+            project_id: None,
+            folder_id: None,
             name_source: None,
         };
         repo.create(&conv).await.unwrap();
