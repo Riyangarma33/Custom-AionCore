@@ -59,10 +59,7 @@ fn resolve_aionui_config(cli_args: &CliArgs) -> Result<Config, AgentError> {
     Ok(config)
 }
 
-pub(crate) fn build_aionrs_config(
-    workspace: &str,
-    config_extra: &AionrsResolvedConfig,
-) -> Result<Config, AgentError> {
+pub(crate) fn build_aionrs_config(workspace: &str, config_extra: &AionrsResolvedConfig) -> Result<Config, AgentError> {
     let image_input_override = config_extra.compat_overrides.image_input;
     let image_input_capability = image_input_override.unwrap_or_else(|| {
         resolve_image_input_capability(

@@ -1,13 +1,13 @@
+use crate::specs::ast::{parse_tasks_document, update_task_status};
+use crate::specs::scanner::{RawSpecJson, scan_workspace_specs};
+use crate::specs::types::SpecError;
+use aionui_api_types::{
+    CreateSpecRequest, SpecDetail, SpecLocationType, SpecPhase, SpecType, SpecWorkflow, TaskStatus,
+    WorkspaceSpecSummary,
+};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use aionui_api_types::{
-    CreateSpecRequest, SpecDetail, SpecLocationType, SpecPhase, SpecType, SpecWorkflow,
-    TaskStatus, WorkspaceSpecSummary,
-};
-use crate::specs::ast::{parse_tasks_document, update_task_status};
-use crate::specs::scanner::{scan_workspace_specs, RawSpecJson};
-use crate::specs::types::SpecError;
 
 /// High-level operations for Spec-Driven Development (SDD) artifacts.
 pub struct SpecService;
@@ -54,28 +54,23 @@ impl SpecService {
             linked_conversation_id: None,
         };
 
-        let meta_json = serde_json::to_string_pretty(&meta)
-            .map_err(|e| SpecError::Serialization(e.to_string()))?;
-        fs::write(spec_dir.join("spec.json"), meta_json)
-            .map_err(|e| (spec_dir.join("spec.json"), e))?;
+        let meta_json = serde_json::to_string_pretty(&meta).map_err(|e| SpecError::Serialization(e.to_string()))?;
+        fs::write(spec_dir.join("spec.json"), meta_json).map_err(|e| (spec_dir.join("spec.json"), e))?;
 
         // Requirements / Bugfix template
         let (req_filename, req_template) = match spec_type {
             SpecType::Feature => ("requirements.md", feature_requirements_template(&req.title)),
             SpecType::Bugfix => ("bugfix.md", bugfix_requirements_template(&req.title)),
         };
-        fs::write(spec_dir.join(req_filename), req_template)
-            .map_err(|e| (spec_dir.join(req_filename), e))?;
+        fs::write(spec_dir.join(req_filename), req_template).map_err(|e| (spec_dir.join(req_filename), e))?;
 
         // Design template
         let design_template = design_template(&req.title);
-        fs::write(spec_dir.join("design.md"), design_template)
-            .map_err(|e| (spec_dir.join("design.md"), e))?;
+        fs::write(spec_dir.join("design.md"), design_template).map_err(|e| (spec_dir.join("design.md"), e))?;
 
         // Tasks checklist template
         let tasks_template = tasks_template(&req.title);
-        fs::write(spec_dir.join("tasks.md"), tasks_template)
-            .map_err(|e| (spec_dir.join("tasks.md"), e))?;
+        fs::write(spec_dir.join("tasks.md"), tasks_template).map_err(|e| (spec_dir.join("tasks.md"), e))?;
 
         read_spec_detail(&spec_dir, &slug, SpecLocationType::Aion)
     }
@@ -149,11 +144,7 @@ impl SpecService {
     }
 
     /// Transition current phase in `spec.json`.
-    pub fn transition_phase(
-        workspace: &Path,
-        spec_id: &str,
-        phase: SpecPhase,
-    ) -> Result<SpecDetail, SpecError> {
+    pub fn transition_phase(workspace: &Path, spec_id: &str, phase: SpecPhase) -> Result<SpecDetail, SpecError> {
         let (spec_dir, location_type) = find_spec_dir(workspace, spec_id)?;
         let spec_json_path = spec_dir.join("spec.json");
 
@@ -187,8 +178,7 @@ impl SpecService {
         meta.current_phase = Some(phase);
         meta.updated_at = Some(chrono::Utc::now().timestamp_millis());
 
-        let meta_json = serde_json::to_string_pretty(&meta)
-            .map_err(|e| SpecError::Serialization(e.to_string()))?;
+        let meta_json = serde_json::to_string_pretty(&meta).map_err(|e| SpecError::Serialization(e.to_string()))?;
         fs::write(&spec_json_path, meta_json).map_err(|e| (spec_json_path.clone(), e))?;
 
         read_spec_detail(&spec_dir, spec_id, location_type)
@@ -233,8 +223,7 @@ impl SpecService {
         meta.linked_conversation_id = conversation_id;
         meta.updated_at = Some(chrono::Utc::now().timestamp_millis());
 
-        let meta_json = serde_json::to_string_pretty(&meta)
-            .map_err(|e| SpecError::Serialization(e.to_string()))?;
+        let meta_json = serde_json::to_string_pretty(&meta).map_err(|e| SpecError::Serialization(e.to_string()))?;
         fs::write(&spec_json_path, meta_json).map_err(|e| (spec_json_path.clone(), e))?;
 
         read_spec_detail(&spec_dir, spec_id, location_type)
@@ -245,8 +234,14 @@ impl SpecService {
 
 fn find_spec_dir(workspace: &Path, spec_id: &str) -> Result<(PathBuf, SpecLocationType), SpecError> {
     let candidates = [
-        (workspace.join(".aion").join("specs").join(spec_id), SpecLocationType::Aion),
-        (workspace.join(".kiro").join("specs").join(spec_id), SpecLocationType::Kiro),
+        (
+            workspace.join(".aion").join("specs").join(spec_id),
+            SpecLocationType::Aion,
+        ),
+        (
+            workspace.join(".kiro").join("specs").join(spec_id),
+            SpecLocationType::Kiro,
+        ),
         (workspace.join(".specs").join(spec_id), SpecLocationType::OpenSpec),
     ];
 
@@ -267,11 +262,7 @@ fn find_spec_dir(workspace: &Path, spec_id: &str) -> Result<(PathBuf, SpecLocati
     })
 }
 
-fn read_spec_detail(
-    spec_dir: &Path,
-    spec_id: &str,
-    location_type: SpecLocationType,
-) -> Result<SpecDetail, SpecError> {
+fn read_spec_detail(spec_dir: &Path, spec_id: &str, location_type: SpecLocationType) -> Result<SpecDetail, SpecError> {
     let spec_json_path = spec_dir.join("spec.json");
     let raw_meta: Option<RawSpecJson> = if spec_json_path.is_file() {
         fs::read_to_string(&spec_json_path)
@@ -309,32 +300,45 @@ fn read_spec_detail(
     let mut file_mtimes = HashMap::new();
     let mut max_mtime = 0i64;
 
-    let read_file_and_mtime = |path: PathBuf, filename: &str, mtimes: &mut HashMap<String, i64>, max_m: &mut i64| -> Option<String> {
-        if path.is_file() {
-            let mtime = get_file_mtime(&path);
-            mtimes.insert(filename.to_string(), mtime);
-            if mtime > *max_m {
-                *max_m = mtime;
+    let read_file_and_mtime =
+        |path: PathBuf, filename: &str, mtimes: &mut HashMap<String, i64>, max_m: &mut i64| -> Option<String> {
+            if path.is_file() {
+                let mtime = get_file_mtime(&path);
+                mtimes.insert(filename.to_string(), mtime);
+                if mtime > *max_m {
+                    *max_m = mtime;
+                }
+                fs::read_to_string(&path).ok()
+            } else {
+                None
             }
-            fs::read_to_string(&path).ok()
-        } else {
-            None
-        }
-    };
+        };
 
     let requirements_md = if spec_type == SpecType::Bugfix && spec_dir.join("bugfix.md").is_file() {
-        read_file_and_mtime(spec_dir.join("bugfix.md"), "bugfix.md", &mut file_mtimes, &mut max_mtime)
+        read_file_and_mtime(
+            spec_dir.join("bugfix.md"),
+            "bugfix.md",
+            &mut file_mtimes,
+            &mut max_mtime,
+        )
     } else {
-        read_file_and_mtime(spec_dir.join("requirements.md"), "requirements.md", &mut file_mtimes, &mut max_mtime)
+        read_file_and_mtime(
+            spec_dir.join("requirements.md"),
+            "requirements.md",
+            &mut file_mtimes,
+            &mut max_mtime,
+        )
     };
 
-    let design_md = read_file_and_mtime(spec_dir.join("design.md"), "design.md", &mut file_mtimes, &mut max_mtime);
+    let design_md = read_file_and_mtime(
+        spec_dir.join("design.md"),
+        "design.md",
+        &mut file_mtimes,
+        &mut max_mtime,
+    );
     let tasks_md = read_file_and_mtime(spec_dir.join("tasks.md"), "tasks.md", &mut file_mtimes, &mut max_mtime);
 
-    let waves = tasks_md
-        .as_deref()
-        .map(parse_tasks_document)
-        .unwrap_or_default();
+    let waves = tasks_md.as_deref().map(parse_tasks_document).unwrap_or_default();
 
     let mut total_tasks = 0;
     let mut completed_tasks = 0;
@@ -353,22 +357,19 @@ fn read_spec_detail(
         }
     }
 
-    let current_phase = raw_meta
-        .as_ref()
-        .and_then(|m| m.current_phase)
-        .unwrap_or_else(|| {
-            if total_tasks > 0 && completed_tasks == total_tasks {
-                SpecPhase::Completed
-            } else if total_tasks > 0 && completed_tasks > 0 {
-                SpecPhase::Executing
-            } else if tasks_md.is_some() {
-                SpecPhase::Tasks
-            } else if design_md.is_some() {
-                SpecPhase::Design
-            } else {
-                SpecPhase::Requirements
-            }
-        });
+    let current_phase = raw_meta.as_ref().and_then(|m| m.current_phase).unwrap_or_else(|| {
+        if total_tasks > 0 && completed_tasks == total_tasks {
+            SpecPhase::Completed
+        } else if total_tasks > 0 && completed_tasks > 0 {
+            SpecPhase::Executing
+        } else if tasks_md.is_some() {
+            SpecPhase::Tasks
+        } else if design_md.is_some() {
+            SpecPhase::Design
+        } else {
+            SpecPhase::Requirements
+        }
+    });
 
     let active_wave = raw_meta.as_ref().and_then(|m| m.active_wave).unwrap_or(active_wave);
     let created_at = raw_meta.as_ref().and_then(|m| m.created_at).unwrap_or(max_mtime);

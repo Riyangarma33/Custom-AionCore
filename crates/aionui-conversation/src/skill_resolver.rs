@@ -73,7 +73,9 @@ pub trait SkillResolver: Send + Sync {
         names: &[String],
         workspace: Option<&Path>,
     ) -> Vec<LoadedAgentSkill> {
-        let resolved = self.resolve_skills_for_user_with_workspace(user_id, names, workspace).await;
+        let resolved = self
+            .resolve_skills_for_user_with_workspace(user_id, names, workspace)
+            .await;
         load_resolved_skill_bodies(&resolved).await
     }
 
@@ -164,7 +166,8 @@ impl SkillResolver for ExtensionSkillResolver {
     }
 
     async fn resolve_skills(&self, names: &[String]) -> Vec<ResolvedAgentSkill> {
-        self.resolve_skills_for_user_with_workspace("system_default_user", names, None).await
+        self.resolve_skills_for_user_with_workspace("system_default_user", names, None)
+            .await
     }
 
     async fn resolve_skills_for_user(&self, user_id: &str, names: &[String]) -> Vec<ResolvedAgentSkill> {

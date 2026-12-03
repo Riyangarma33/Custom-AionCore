@@ -1,5 +1,5 @@
-use aionui_api_types::{SpecTask, SpecWave, TaskStatus};
 use crate::specs::types::SpecError;
+use aionui_api_types::{SpecTask, SpecWave, TaskStatus};
 
 /// Parse a `tasks.md` markdown file into structured execution waves and tasks.
 pub fn parse_tasks_document(content: &str) -> Vec<SpecWave> {
@@ -259,11 +259,7 @@ fn parse_checkbox_line(line: &str) -> Option<(usize, TaskStatus, String)> {
     Some((indent, status, task_body))
 }
 
-fn parse_task_body(
-    body: &str,
-    wave_num: usize,
-    counter: usize,
-) -> (String, Option<String>, String, Vec<String>) {
+fn parse_task_body(body: &str, wave_num: usize, counter: usize) -> (String, Option<String>, String, Vec<String>) {
     let mut text = body.trim().to_string();
 
     // Extract refs: e.g. "(Refs: REQ-1, REQ-2)" or "[Refs: REQ-1]"
@@ -307,7 +303,9 @@ fn parse_task_body(
 
         if is_numeric {
             let id = clean_token.to_string();
-            let parent = clean_token.rfind('.').map(|last_dot| clean_token[..last_dot].to_string());
+            let parent = clean_token
+                .rfind('.')
+                .map(|last_dot| clean_token[..last_dot].to_string());
             Some((id, parent, first_token.len()))
         } else {
             None

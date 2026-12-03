@@ -1433,7 +1433,11 @@ async fn resolve_skill_source_path_with_repo_for_user(
                     true
                 } else {
                     paths.builtin_skills_dir.join(name).is_dir()
-                        || paths.builtin_skills_dir.join(BUILTIN_AUTO_SKILLS_SUBDIR).join(name).is_dir()
+                        || paths
+                            .builtin_skills_dir
+                            .join(BUILTIN_AUTO_SKILLS_SUBDIR)
+                            .join(name)
+                            .is_dir()
                 };
                 if shadows_user_or_builtin {
                     info!(
@@ -1634,11 +1638,7 @@ pub async fn scan_workspace_skills_bounded(start_path: &Path, boundary_root: &Pa
     list
 }
 
-async fn collect_skill_dirs_bounded(
-    dir: &Path,
-    boundary: &Path,
-    result: &mut Vec<PathBuf>,
-) {
+async fn collect_skill_dirs_bounded(dir: &Path, boundary: &Path, result: &mut Vec<PathBuf>) {
     let canonical = match dir.canonicalize() {
         Ok(c) => c,
         Err(_) => return,

@@ -307,9 +307,7 @@ fn extract_user_content_blocks(content_str: &str) -> Vec<ContentBlock> {
             for img in images {
                 if let Some(url) = img.get("url").and_then(|u| u.as_str()).or_else(|| img.as_str()) {
                     blocks.push(ContentBlock::Image {
-                        image_url: ImageUrl {
-                            url: url.to_string(),
-                        },
+                        image_url: ImageUrl { url: url.to_string() },
                     });
                 }
             }
@@ -325,7 +323,9 @@ fn extract_user_content_blocks(content_str: &str) -> Vec<ContentBlock> {
             blocks.push(ContentBlock::Text { text: t.to_string() });
         }
     } else if !content_str.is_empty() {
-        blocks.push(ContentBlock::Text { text: content_str.to_string() });
+        blocks.push(ContentBlock::Text {
+            text: content_str.to_string(),
+        });
     }
     blocks
 }
@@ -518,9 +518,9 @@ async fn resolve_build_session(
                     session.cwd = workspace.to_string();
                     session.updated_at = chrono::Utc::now();
                     let dropped = sanitize_session_messages(&mut session.messages);
-                    session_mgr.save(&session).map_err(|error| {
-                        AgentError::internal(format!("Failed to save rehydrated session: {error}"))
-                    })?;
+                    session_mgr
+                        .save(&session)
+                        .map_err(|error| AgentError::internal(format!("Failed to save rehydrated session: {error}")))?;
                     info!(
                         conversation_id = %conversation_id,
                         session_id = %session.id,
@@ -603,7 +603,10 @@ async fn resolve_build_session(
     // state. The error surfaces through the `runtime/ensure` call the
     // frontend issues right after forking.
     if let Some(fork) = fork {
-        let parent = match session_mgr.load(&fork.parent_session_id).or_else(|_| legacy_mgr.load(&fork.parent_session_id)) {
+        let parent = match session_mgr
+            .load(&fork.parent_session_id)
+            .or_else(|_| legacy_mgr.load(&fork.parent_session_id))
+        {
             Ok(p) => p,
             Err(_) => {
                 if let Some(repo) = conversation_repo {
@@ -717,9 +720,9 @@ async fn resolve_build_session(
                     messages: rehydrated,
                 };
                 let dropped = sanitize_session_messages(&mut session.messages);
-                session_mgr.save(&session).map_err(|error| {
-                    AgentError::internal(format!("Failed to save rehydrated session: {error}"))
-                })?;
+                session_mgr
+                    .save(&session)
+                    .map_err(|error| AgentError::internal(format!("Failed to save rehydrated session: {error}")))?;
                 info!(
                     conversation_id = %conversation_id,
                     session_id = %session.id,
@@ -1387,7 +1390,7 @@ fn team_mcp_to_config(cfg: &TeamMcpStdioConfig) -> HashMap<String, McpServerConf
 
 fn build_general_sdd_guidelines_prompt(conversation_id: &str) -> String {
     format!(
-r#"[Spec-Driven Development (SDD) & Kiro Parity Guidelines]
+        r#"[Spec-Driven Development (SDD) & Kiro Parity Guidelines]
 When asked to design, plan, or build features using Spec-Driven Development (SDD), or when handling specifications:
 1. Canonical Location:
    All specifications MUST be stored under `<workspace>/.aion/specs/<spec-slug>/` (lowercase, kebab-case, e.g. `.aion/specs/hash-generator/`).
@@ -1425,7 +1428,8 @@ When asked to design, plan, or build features using Spec-Driven Development (SDD
    - Phase 1 (Requirements): Draft `requirements.md`, write `spec.json` (`"current_phase": "requirements"`, preserving `"linked_conversation_id": "{conversation_id}"`), and prompt the user to review before writing design.
    - Phase 2 (Design): Draft `design.md`, update `spec.json` (`"current_phase": "design"`), and prompt the user to review before generating tasks.
    - Phase 3 (Tasks): Draft `tasks.md`, update `spec.json` (`"current_phase": "tasks"`), and prompt the user to review task ordering.
-   - Phase 4 (Execution): Implement code wave-by-wave or task-by-task, verifying each task against acceptance criteria, and update `tasks.md` checkbox state (`- [x]`) and `spec.json` (`"current_phase": "executing"` or `"completed"`)."#)
+   - Phase 4 (Execution): Implement code wave-by-wave or task-by-task, verifying each task against acceptance criteria, and update `tasks.md` checkbox state (`- [x]`) and `spec.json` (`"current_phase": "executing"` or `"completed"`)."#
+    )
 }
 
 fn build_spec_context_prompt(workspace: &Path, spec_id: &str) -> Option<String> {
@@ -1443,8 +1447,16 @@ fn build_spec_context_prompt(workspace: &Path, spec_id: &str) -> Option<String> 
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .map(|v| {
                 let title = v.get("title").and_then(|s| s.as_str()).unwrap_or(spec_id).to_string();
-                let spec_type = v.get("spec_type").and_then(|s| s.as_str()).unwrap_or("feature").to_string();
-                let phase = v.get("current_phase").and_then(|s| s.as_str()).unwrap_or("requirements").to_string();
+                let spec_type = v
+                    .get("spec_type")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("feature")
+                    .to_string();
+                let phase = v
+                    .get("current_phase")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("requirements")
+                    .to_string();
                 let wave = v.get("active_wave").and_then(|n| n.as_u64()).unwrap_or(1);
                 (title, spec_type, phase, wave)
             })
@@ -1459,7 +1471,10 @@ fn build_spec_context_prompt(workspace: &Path, spec_id: &str) -> Option<String> 
         }
         let text = std::fs::read_to_string(path).ok()?;
         if text.chars().count() > max_chars {
-            Some(format!("{}...\n[truncated]", text.chars().take(max_chars).collect::<String>()))
+            Some(format!(
+                "{}...\n[truncated]",
+                text.chars().take(max_chars).collect::<String>()
+            ))
         } else {
             Some(text)
         }
@@ -1469,8 +1484,8 @@ fn build_spec_context_prompt(workspace: &Path, spec_id: &str) -> Option<String> 
         .or_else(|| read_bounded(spec_dir.join("bugfix.md"), 4000))
         .unwrap_or_else(|| "No requirements file drafted yet.".to_string());
 
-    let tasks_content = read_bounded(spec_dir.join("tasks.md"), 4000)
-        .unwrap_or_else(|| "No tasks file created yet.".to_string());
+    let tasks_content =
+        read_bounded(spec_dir.join("tasks.md"), 4000).unwrap_or_else(|| "No tasks file created yet.".to_string());
 
     // Collect steering guidelines (bounded to 6000 chars total)
     let mut steering_snippets = Vec::new();
@@ -1488,7 +1503,11 @@ fn build_spec_context_prompt(workspace: &Path, spec_id: &str) -> Option<String> 
                     && path.extension().and_then(|s| s.to_str()) == Some("md")
                     && let Some(content) = read_bounded(path.clone(), 1500)
                 {
-                    steering_snippets.push(format!("### {}\n{}", path.file_name().unwrap_or_default().to_string_lossy(), content));
+                    steering_snippets.push(format!(
+                        "### {}\n{}",
+                        path.file_name().unwrap_or_default().to_string_lossy(),
+                        content
+                    ));
                 }
             }
         }
@@ -1509,7 +1528,7 @@ fn build_spec_context_prompt(workspace: &Path, spec_id: &str) -> Option<String> 
     };
 
     Some(format!(
-r#"[Spec-Driven Development (SDD) Active Specification]
+        r#"[Spec-Driven Development (SDD) Active Specification]
 Spec ID: {spec_id}
 Title: {title}
 Type: {spec_type}
@@ -3059,10 +3078,14 @@ mod tests {
         assert!(matches!(&resolved.messages[0].content[0], ContentBlock::Text { text } if text == "Read a file"));
 
         assert_eq!(resolved.messages[1].role, Role::Assistant);
-        assert!(matches!(&resolved.messages[1].content[0], ContentBlock::ToolUse { id, name, .. } if id == "call-1" && name == "Read"));
+        assert!(
+            matches!(&resolved.messages[1].content[0], ContentBlock::ToolUse { id, name, .. } if id == "call-1" && name == "Read")
+        );
 
         assert_eq!(resolved.messages[2].role, Role::User);
-        assert!(matches!(&resolved.messages[2].content[0], ContentBlock::ToolResult { tool_use_id, content, is_error } if tool_use_id == "call-1" && content == "file content here" && !is_error));
+        assert!(
+            matches!(&resolved.messages[2].content[0], ContentBlock::ToolResult { tool_use_id, content, is_error } if tool_use_id == "call-1" && content == "file content here" && !is_error)
+        );
 
         assert_eq!(resolved.messages[3].role, Role::Assistant);
         assert!(matches!(&resolved.messages[3].content[0], ContentBlock::Text { text } if text == "I read the file."));
@@ -3377,8 +3400,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let _parent = seeded_parent_session_with_turns(dir.path(), "test-conv");
 
-        let err = rewind_aionrs_session(dir.path(), "/tmp", "test-conv", RewindBoundary::AtTurn("invalid_anchor"))
-            .expect_err("unknown anchor must error");
+        let err = rewind_aionrs_session(
+            dir.path(),
+            "/tmp",
+            "test-conv",
+            RewindBoundary::AtTurn("invalid_anchor"),
+        )
+        .expect_err("unknown anchor must error");
         assert!(err.to_string().contains("Cannot rewind"));
     }
 

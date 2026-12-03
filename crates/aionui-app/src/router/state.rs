@@ -45,8 +45,8 @@ use aionui_sidebar::{ArchiveTeardownPorts, SidebarRouterState, SidebarService};
 use aionui_skill_runtime::{SkillRuntimeRouterState, SkillRuntimeService};
 use aionui_system::{
     AwsManagerService, AwsRouterState, ClientPrefService, ConnectionTestRouterState, ConnectionTestService,
-    FeedbackDiagnosticsService, ModelFetchService, ProtocolDetectionService, ProviderService,
-    RuntimePrepareService, SettingsService, SystemRouterState, VersionCheckService,
+    FeedbackDiagnosticsService, ModelFetchService, ProtocolDetectionService, ProviderService, RuntimePrepareService,
+    SettingsService, SystemRouterState, VersionCheckService,
 };
 use aionui_team::{
     AgentTurnCancellationPort, AgentTurnExecutionPort, NativeSlashCommandPort, TeamAssistantCatalogEntry,

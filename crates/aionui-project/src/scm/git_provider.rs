@@ -813,12 +813,8 @@ fn read_at(repo: &Repository, rel: &str, at: ContentRef) -> Result<Option<Vec<u8
             }
         }
         ContentRef::Commit(ref sha) => {
-            let obj = repo
-                .revparse_single(sha)
-                .map_err(|e| engine_error("original", &e))?;
-            let commit = obj
-                .peel_to_commit()
-                .map_err(|e| engine_error("original", &e))?;
+            let obj = repo.revparse_single(sha).map_err(|e| engine_error("original", &e))?;
+            let commit = obj.peel_to_commit().map_err(|e| engine_error("original", &e))?;
             let tree = commit.tree().map_err(|e| engine_error("original", &e))?;
             match tree.get_path(path) {
                 Ok(entry) => {
@@ -1581,7 +1577,11 @@ fn collect_history(
     for oid in page_oids {
         if let Ok(commit) = repo.find_commit(oid) {
             let sha = oid.to_string();
-            let short_sha = if sha.len() >= 7 { sha[..7].to_owned() } else { sha.clone() };
+            let short_sha = if sha.len() >= 7 {
+                sha[..7].to_owned()
+            } else {
+                sha.clone()
+            };
             let author = commit.author();
             let committer = commit.committer();
             let parents = commit.parent_ids().map(|id| id.to_string()).collect();
@@ -1615,15 +1615,18 @@ fn collect_history(
 }
 
 /// Collect commit node and changed files for a specific commit.
-fn collect_commit_details(
-    repo: &Repository,
-    commit_id: &str,
-) -> Result<ScmCommitDetails, ScmError> {
-    let obj = repo.revparse_single(commit_id).map_err(|e| engine_error("commitDetails", &e))?;
+fn collect_commit_details(repo: &Repository, commit_id: &str) -> Result<ScmCommitDetails, ScmError> {
+    let obj = repo
+        .revparse_single(commit_id)
+        .map_err(|e| engine_error("commitDetails", &e))?;
     let commit = obj.peel_to_commit().map_err(|e| engine_error("commitDetails", &e))?;
     let oid = commit.id();
     let sha = oid.to_string();
-    let short_sha = if sha.len() >= 7 { sha[..7].to_owned() } else { sha.clone() };
+    let short_sha = if sha.len() >= 7 {
+        sha[..7].to_owned()
+    } else {
+        sha.clone()
+    };
 
     let head_oid = repo.head().ok().and_then(|h| h.target());
     let author = commit.author();
@@ -1720,10 +1723,7 @@ fn collect_commit_details(
         });
     }
 
-    Ok(ScmCommitDetails {
-        commit: node,
-        files,
-    })
+    Ok(ScmCommitDetails { commit: node, files })
 }
 
 #[async_trait]
@@ -1743,11 +1743,7 @@ impl IScmHistory for GitScmProvider {
         .await
     }
 
-    async fn commit_details(
-        &self,
-        repo: &RepoRef,
-        commit_id: &str,
-    ) -> Result<ScmCommitDetails, ScmError> {
+    async fn commit_details(&self, repo: &RepoRef, commit_id: &str) -> Result<ScmCommitDetails, ScmError> {
         let entry = self.entry(repo)?;
         let commit_id = commit_id.to_owned();
         with_repo(entry.workdir, "commitDetails", move |r| {

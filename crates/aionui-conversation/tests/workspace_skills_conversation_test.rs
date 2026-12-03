@@ -134,7 +134,9 @@ async fn test_conversation_creation_discovers_workspace_skills_without_auto_enab
     );
 
     // Discovered workspace skills are surfaced under workspace_skills / suggested_skills
-    let ws_skills = created.extra["workspace_skills"].as_array().expect("workspace_skills array");
+    let ws_skills = created.extra["workspace_skills"]
+        .as_array()
+        .expect("workspace_skills array");
     assert_eq!(ws_skills.len(), 1);
     assert_eq!(ws_skills[0]["name"], "ops-aws");
     assert_eq!(ws_skills[0]["description"], "AWS Infrastructure Guardian");

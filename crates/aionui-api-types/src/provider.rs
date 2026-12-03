@@ -304,7 +304,9 @@ impl ModelInfo {
     pub fn max_completion_tokens(&self) -> Option<usize> {
         match self {
             ModelInfo::Id(_) => None,
-            ModelInfo::Named { max_completion_tokens, .. } => *max_completion_tokens,
+            ModelInfo::Named {
+                max_completion_tokens, ..
+            } => *max_completion_tokens,
         }
     }
 }

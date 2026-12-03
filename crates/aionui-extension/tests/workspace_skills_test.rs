@@ -8,8 +8,7 @@ use aionui_db::{
     init_database_memory,
 };
 use aionui_extension::skill_service::{
-    SkillPaths, materialize_skills_for_agent_with_repo_for_user, scan_workspace_skills,
-    scan_workspace_skills_bounded,
+    SkillPaths, materialize_skills_for_agent_with_repo_for_user, scan_workspace_skills, scan_workspace_skills_bounded,
 };
 use tempfile::TempDir;
 

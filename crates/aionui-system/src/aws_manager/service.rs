@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aionui_api_types::{
-    AwsCallerIdentity, AwsJobState, AwsLoginJobStatus, AwsProfileSummary, AwsRuntimeInfo,
-    AwsSaveProfileRequest, AwsSaveSsoSessionRequest, AwsSsoSessionSummary, AwsTestIdentityResponse,
+    AwsCallerIdentity, AwsJobState, AwsLoginJobStatus, AwsProfileSummary, AwsRuntimeInfo, AwsSaveProfileRequest,
+    AwsSaveSsoSessionRequest, AwsSsoSessionSummary, AwsTestIdentityResponse,
 };
 use aionui_runtime::{Builder as CmdBuilder, kill_process_tree};
 use regex::Regex;
@@ -54,7 +54,10 @@ impl AwsManagerService {
         tokio::spawn(async move {
             let count = store_clone.reconcile_startup_jobs().await;
             if count > 0 {
-                info!(reconciled_jobs = count, "Reconciled orphaned AWS CLI login jobs on startup");
+                info!(
+                    reconciled_jobs = count,
+                    "Reconciled orphaned AWS CLI login jobs on startup"
+                );
             }
         });
 
@@ -260,7 +263,9 @@ impl AwsManagerService {
         } else {
             let profiles = load_all_profiles(&self.config_path, &self.credentials_path);
             let profile_match = profiles.iter().find(|p| p.name == profile);
-            if let Some(p) = profile_match && let Some(sess) = &p.sso_session {
+            if let Some(p) = profile_match
+                && let Some(sess) = &p.sso_session
+            {
                 cmd.args([
                     "sso",
                     "login",
@@ -294,23 +299,26 @@ impl AwsManagerService {
             "Spawning interactive AWS login CLI job"
         );
 
-        let mut child = cmd.spawn().map_err(|e| {
-            SystemError::Internal(format!("Failed to spawn AWS login CLI process: {e}"))
-        })?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| SystemError::Internal(format!("Failed to spawn AWS login CLI process: {e}")))?;
 
-        let pid = child.id().ok_or_else(|| {
-            SystemError::Internal("Failed to obtain PID from spawned AWS CLI process".to_string())
-        })?;
+        let pid = child
+            .id()
+            .ok_or_else(|| SystemError::Internal("Failed to obtain PID from spawned AWS CLI process".to_string()))?;
 
-        let stdout = child.stdout.take().ok_or_else(|| {
-            SystemError::Internal("Failed to capture stdout of AWS CLI process".to_string())
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            SystemError::Internal("Failed to capture stderr of AWS CLI process".to_string())
-        })?;
-        let stdin = child.stdin.take().ok_or_else(|| {
-            SystemError::Internal("Failed to capture stdin of AWS CLI process".to_string())
-        })?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| SystemError::Internal("Failed to capture stdout of AWS CLI process".to_string()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| SystemError::Internal("Failed to capture stderr of AWS CLI process".to_string()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| SystemError::Internal("Failed to capture stdin of AWS CLI process".to_string()))?;
 
         let initial_record = AwsLoginJobRecord {
             job_id: job_id.clone(),
@@ -327,7 +335,9 @@ impl AwsManagerService {
             identity: None,
         };
 
-        self.job_store.save_job(&initial_record).map_err(SystemError::Internal)?;
+        self.job_store
+            .save_job(&initial_record)
+            .map_err(SystemError::Internal)?;
 
         let (stdin_tx, mut stdin_rx) = mpsc::channel::<String>(4);
         let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
@@ -596,7 +606,9 @@ impl AwsManagerService {
     pub async fn submit_code(&self, job_id: &str, code: &str) -> Result<AwsLoginJobStatus, SystemError> {
         let code = code.trim();
         if code.is_empty() {
-            return Err(SystemError::BadRequest("Authorization code cannot be empty".to_string()));
+            return Err(SystemError::BadRequest(
+                "Authorization code cannot be empty".to_string(),
+            ));
         }
 
         let mut job = self
@@ -657,14 +669,12 @@ impl AwsManagerService {
 
     /// Save or update an AWS profile configuration.
     pub async fn save_profile(&self, req: AwsSaveProfileRequest) -> Result<(), SystemError> {
-        parser_save_profile(&self.config_path, &self.credentials_path, &req)
-            .map_err(SystemError::BadRequest)
+        parser_save_profile(&self.config_path, &self.credentials_path, &req).map_err(SystemError::BadRequest)
     }
 
     /// Delete an AWS profile configuration.
     pub async fn delete_profile(&self, name: &str) -> Result<(), SystemError> {
-        parser_delete_profile(&self.config_path, &self.credentials_path, name)
-            .map_err(SystemError::BadRequest)
+        parser_delete_profile(&self.config_path, &self.credentials_path, name).map_err(SystemError::BadRequest)
     }
 
     /// List all configured SSO sessions from ~/.aws/config.

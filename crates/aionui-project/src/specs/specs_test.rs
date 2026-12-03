@@ -51,35 +51,21 @@ mod tests {
         assert_eq!(updated.requirements_md.as_deref(), Some(new_req));
 
         // 4. Toggle a task status
-        let patched = SpecService::patch_task(
-            ws,
-            "user-profile-avatar",
-            "1",
-            TaskStatus::Completed,
-            None,
-        )
-        .expect("patch task succeeds");
+        let patched = SpecService::patch_task(ws, "user-profile-avatar", "1", TaskStatus::Completed, None)
+            .expect("patch task succeeds");
 
         assert_eq!(patched.summary.completed_tasks, 1);
         let task_1 = patched.waves[0].tasks.iter().find(|t| t.id == "1").unwrap();
         assert_eq!(task_1.status, TaskStatus::Completed);
 
         // 5. Transition phase
-        let transitioned = SpecService::transition_phase(
-            ws,
-            "user-profile-avatar",
-            SpecPhase::Design,
-        )
-        .expect("transition phase succeeds");
+        let transitioned = SpecService::transition_phase(ws, "user-profile-avatar", SpecPhase::Design)
+            .expect("transition phase succeeds");
         assert_eq!(transitioned.summary.current_phase, SpecPhase::Design);
 
         // 6. Link conversation
-        let linked = SpecService::link_conversation(
-            ws,
-            "user-profile-avatar",
-            Some("conv-123".to_string()),
-        )
-        .expect("link conversation succeeds");
+        let linked = SpecService::link_conversation(ws, "user-profile-avatar", Some("conv-123".to_string()))
+            .expect("link conversation succeeds");
         assert_eq!(linked.summary.linked_conversation_id.as_deref(), Some("conv-123"));
 
         // 7. Concurrency conflict check
@@ -141,11 +127,7 @@ mod tests {
         // Create an OpenSpec in .specs/open-spec
         let open_dir = ws.join(".specs").join("open-spec");
         std::fs::create_dir_all(&open_dir).unwrap();
-        std::fs::write(
-            open_dir.join("tasks.md"),
-            "### Wave 1\n- [ ] 1. OpenSpec task\n",
-        )
-        .unwrap();
+        std::fs::write(open_dir.join("tasks.md"), "### Wave 1\n- [ ] 1. OpenSpec task\n").unwrap();
 
         let summaries = scan_workspace_specs(ws).expect("scan succeeds");
         assert_eq!(summaries.len(), 2);

@@ -213,10 +213,16 @@ async fn user_scoped_materialize_does_not_backfill_shared_legacy_skill() {
     let user_a = create_test_user(&db, "user_a").await;
     let repo = SqliteSkillRepository::new(db.pool().clone());
 
-    let resolved =
-        materialize_skills_for_agent_with_repo_for_user(&paths, &repo, &user_a, "conv-1", &["legacy-only".to_owned()], None)
-            .await
-            .unwrap();
+    let resolved = materialize_skills_for_agent_with_repo_for_user(
+        &paths,
+        &repo,
+        &user_a,
+        "conv-1",
+        &["legacy-only".to_owned()],
+        None,
+    )
+    .await
+    .unwrap();
     assert!(resolved.is_empty());
     assert!(
         repo.find_by_name_for_user(&user_a, "legacy-only")
@@ -309,10 +315,16 @@ async fn user_skill_override_wins_over_builtin_during_materialization() {
         .unwrap();
     let user_row = repo.find_by_name_for_user(&user_id, "shared").await.unwrap().unwrap();
 
-    let resolved =
-        materialize_skills_for_agent_with_repo_for_user(&paths, &repo, &user_id, "conv-1", &["shared".to_owned()], None)
-            .await
-            .unwrap();
+    let resolved = materialize_skills_for_agent_with_repo_for_user(
+        &paths,
+        &repo,
+        &user_id,
+        "conv-1",
+        &["shared".to_owned()],
+        None,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(resolved.len(), 1);
     assert_eq!(resolved[0].source_path, Path::new(&user_row.path));

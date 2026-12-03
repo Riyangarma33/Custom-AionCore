@@ -12,8 +12,9 @@ use aionui_api_types::{
     ConversationArtifactListResponse, ConversationArtifactResponse, ConversationListResponse, ConversationResponse,
     CreateConversationRequest, EnsureConversationRuntimeResponse, ForkConversationRequest, ListConversationsQuery,
     ListMessagesQuery, MessageListResponse, MessageResponse, MessageSearchResponse, RevertConversationRequest,
-    RevertConversationResponse, SearchMessagesQuery, SendMessageRequest, SendMessageResponse, UpdateConversationArtifactRequest, UpdateConversationRequest,
-    UpdateConversationRuntimeBindingsRequest, UpdateConversationRuntimeBindingsResponse,
+    RevertConversationResponse, SearchMessagesQuery, SendMessageRequest, SendMessageResponse,
+    UpdateConversationArtifactRequest, UpdateConversationRequest, UpdateConversationRuntimeBindingsRequest,
+    UpdateConversationRuntimeBindingsResponse,
 };
 use aionui_auth::CurrentUser;
 use aionui_common::ApiError;

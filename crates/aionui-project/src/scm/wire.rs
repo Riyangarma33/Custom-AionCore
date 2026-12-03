@@ -168,7 +168,9 @@ pub(super) fn parse_content_ref(value: &Value) -> Option<ContentRef> {
             _ => None,
         }
     } else if let Some(obj) = value.as_object() {
-        obj.get("commit").and_then(Value::as_str).map(|sha| ContentRef::Commit(sha.to_owned()))
+        obj.get("commit")
+            .and_then(Value::as_str)
+            .map(|sha| ContentRef::Commit(sha.to_owned()))
     } else {
         None
     }

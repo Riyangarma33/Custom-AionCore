@@ -1,15 +1,15 @@
 #![allow(clippy::disallowed_types)]
 
-use std::sync::Arc;
 use axum::Router;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Extension, Json, Path, State};
 use axum::routing::{delete, get, post};
+use std::sync::Arc;
 
 use aionui_api_types::{
-    ApiResponse, AwsLoginJobStatus, AwsLoginRequest, AwsProfileSummary, AwsRuntimeInfo,
-    AwsSaveProfileRequest, AwsSaveSsoSessionRequest, AwsSsoSessionSummary, AwsSubmitCodeRequest,
-    AwsTestIdentityRequest, AwsTestIdentityResponse,
+    ApiResponse, AwsLoginJobStatus, AwsLoginRequest, AwsProfileSummary, AwsRuntimeInfo, AwsSaveProfileRequest,
+    AwsSaveSsoSessionRequest, AwsSsoSessionSummary, AwsSubmitCodeRequest, AwsTestIdentityRequest,
+    AwsTestIdentityResponse,
 };
 use aionui_auth::CurrentUser;
 use aionui_common::ApiError;

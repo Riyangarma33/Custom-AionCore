@@ -56,7 +56,10 @@ fn repository_frame_omits_worktree_fields_by_default() {
     assert!(value.get("worktree_of").is_none(), "None worktree_of is omitted");
     assert!(value.get("is_submodule").is_none(), "false is_submodule is omitted");
     assert!(value.get("submodule_of").is_none(), "None submodule_of is omitted");
-    assert!(value.get("gitlink_diverged").is_none(), "false gitlink_diverged is omitted");
+    assert!(
+        value.get("gitlink_diverged").is_none(),
+        "false gitlink_diverged is omitted"
+    );
 }
 
 #[test]

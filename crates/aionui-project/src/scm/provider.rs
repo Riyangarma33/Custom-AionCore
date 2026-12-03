@@ -116,9 +116,5 @@ pub trait IScmHistory: Send + Sync {
     ) -> Result<ScmHistoryResult, ScmError>;
 
     /// Read detailed commit node and touched file list for a specific commit id.
-    async fn commit_details(
-        &self,
-        repo: &RepoRef,
-        commit_id: &str,
-    ) -> Result<ScmCommitDetails, ScmError>;
+    async fn commit_details(&self, repo: &RepoRef, commit_id: &str) -> Result<ScmCommitDetails, ScmError>;
 }

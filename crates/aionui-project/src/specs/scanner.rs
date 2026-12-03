@@ -1,11 +1,9 @@
-use std::fs;
-use std::path::Path;
-use aionui_api_types::{
-    SpecLocationType, SpecPhase, SpecType, SpecWorkflow, TaskStatus, WorkspaceSpecSummary,
-};
 use crate::specs::ast::parse_tasks_document;
 use crate::specs::types::SpecError;
+use aionui_api_types::{SpecLocationType, SpecPhase, SpecType, SpecWorkflow, TaskStatus, WorkspaceSpecSummary};
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawSpecJson {
@@ -104,11 +102,7 @@ pub fn scan_workspace_specs(workspace_path: &Path) -> Result<Vec<WorkspaceSpecSu
     Ok(summaries)
 }
 
-fn inspect_spec_dir(
-    spec_dir: &Path,
-    slug: &str,
-    location_type: SpecLocationType,
-) -> Option<WorkspaceSpecSummary> {
+fn inspect_spec_dir(spec_dir: &Path, slug: &str, location_type: SpecLocationType) -> Option<WorkspaceSpecSummary> {
     let spec_json_path = spec_dir.join("spec.json");
     let raw_meta: Option<RawSpecJson> = if spec_json_path.is_file() {
         fs::read_to_string(&spec_json_path)
@@ -135,16 +129,13 @@ fn inspect_spec_dir(
         .and_then(|m| m.title.clone())
         .unwrap_or_else(|| humanize_slug(slug));
 
-    let spec_type = raw_meta
-        .as_ref()
-        .and_then(|m| m.spec_type)
-        .unwrap_or_else(|| {
-            if spec_dir.join("bugfix.md").is_file() {
-                SpecType::Bugfix
-            } else {
-                SpecType::Feature
-            }
-        });
+    let spec_type = raw_meta.as_ref().and_then(|m| m.spec_type).unwrap_or_else(|| {
+        if spec_dir.join("bugfix.md").is_file() {
+            SpecType::Bugfix
+        } else {
+            SpecType::Feature
+        }
+    });
 
     let workflow = raw_meta
         .as_ref()
@@ -185,32 +176,23 @@ fn inspect_spec_dir(
         (0, 0, 1, dir_mtime)
     };
 
-    let current_phase = raw_meta
-        .as_ref()
-        .and_then(|m| m.current_phase)
-        .unwrap_or_else(|| {
-            if total_tasks > 0 && completed_tasks == total_tasks {
-                SpecPhase::Completed
-            } else if total_tasks > 0 && completed_tasks > 0 {
-                SpecPhase::Executing
-            } else if tasks_path.is_file() {
-                SpecPhase::Tasks
-            } else if spec_dir.join("design.md").is_file() {
-                SpecPhase::Design
-            } else {
-                SpecPhase::Requirements
-            }
-        });
+    let current_phase = raw_meta.as_ref().and_then(|m| m.current_phase).unwrap_or_else(|| {
+        if total_tasks > 0 && completed_tasks == total_tasks {
+            SpecPhase::Completed
+        } else if total_tasks > 0 && completed_tasks > 0 {
+            SpecPhase::Executing
+        } else if tasks_path.is_file() {
+            SpecPhase::Tasks
+        } else if spec_dir.join("design.md").is_file() {
+            SpecPhase::Design
+        } else {
+            SpecPhase::Requirements
+        }
+    });
 
-    let active_wave = raw_meta
-        .as_ref()
-        .and_then(|m| m.active_wave)
-        .unwrap_or(active_wave);
+    let active_wave = raw_meta.as_ref().and_then(|m| m.active_wave).unwrap_or(active_wave);
 
-    let created_at = raw_meta
-        .as_ref()
-        .and_then(|m| m.created_at)
-        .unwrap_or(dir_mtime);
+    let created_at = raw_meta.as_ref().and_then(|m| m.created_at).unwrap_or(dir_mtime);
 
     let updated_at = raw_meta
         .as_ref()

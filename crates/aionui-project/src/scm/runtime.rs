@@ -399,27 +399,17 @@ impl ScmRuntime {
         limit: Option<usize>,
         offset: Option<usize>,
     ) -> Result<ScmHistoryResult, ScmError> {
-        let history = self
-            .provider
-            .history()
-            .ok_or(ScmError::CapabilityUnsupported {
-                capability: "history_graph",
-            })?;
+        let history = self.provider.history().ok_or(ScmError::CapabilityUnsupported {
+            capability: "history_graph",
+        })?;
         history.history(repo, branch, limit, offset).await
     }
 
     /// Read commit details and assemble project-explorer identity for touched files.
-    pub(super) async fn commit_details(
-        &self,
-        repo: &RepoRef,
-        commit_id: &str,
-    ) -> Result<ScmCommitDetails, ScmError> {
-        let history = self
-            .provider
-            .history()
-            .ok_or(ScmError::CapabilityUnsupported {
-                capability: "history_graph",
-            })?;
+    pub(super) async fn commit_details(&self, repo: &RepoRef, commit_id: &str) -> Result<ScmCommitDetails, ScmError> {
+        let history = self.provider.history().ok_or(ScmError::CapabilityUnsupported {
+            capability: "history_graph",
+        })?;
         let mut details = history.commit_details(repo, commit_id).await?;
         let pe_id = self.pe_id_of(repo).await?;
         let repo_rel = self.repo_rel_path_of(repo).await?;

@@ -263,51 +263,49 @@ pub async fn resolve_dynamic_context_window(
         }
 
         match req.send().await {
-            Ok(resp) if resp.status().is_success() => {
-                match resp.json::<RemoteModelsResponse>().await {
-                    Ok(body) => {
-                        let mut found_for_target = None;
-                        let target_stripped = strip_model_prefix(model_id);
+            Ok(resp) if resp.status().is_success() => match resp.json::<RemoteModelsResponse>().await {
+                Ok(body) => {
+                    let mut found_for_target = None;
+                    let target_stripped = strip_model_prefix(model_id);
 
-                        for m in body.data {
-                            let window = m
-                                .context_length
-                                .or(m.context_window)
-                                .or(m.max_context_tokens)
-                                .or_else(|| m.capabilities.as_ref().and_then(|c| c.context_window));
+                    for m in body.data {
+                        let window = m
+                            .context_length
+                            .or(m.context_window)
+                            .or(m.max_context_tokens)
+                            .or_else(|| m.capabilities.as_ref().and_then(|c| c.context_window));
 
-                            if let Some(w) = window {
-                                insert_cached_context_window(base_url, &m.id, w);
+                        if let Some(w) = window {
+                            insert_cached_context_window(base_url, &m.id, w);
 
-                                let entry_stripped = strip_model_prefix(&m.id);
-                                if m.id.eq_ignore_ascii_case(model_id)
-                                    || entry_stripped.eq_ignore_ascii_case(model_id)
-                                    || m.id.eq_ignore_ascii_case(target_stripped)
-                                    || entry_stripped.eq_ignore_ascii_case(target_stripped)
-                                {
-                                    found_for_target = Some(w);
-                                }
+                            let entry_stripped = strip_model_prefix(&m.id);
+                            if m.id.eq_ignore_ascii_case(model_id)
+                                || entry_stripped.eq_ignore_ascii_case(model_id)
+                                || m.id.eq_ignore_ascii_case(target_stripped)
+                                || entry_stripped.eq_ignore_ascii_case(target_stripped)
+                            {
+                                found_for_target = Some(w);
                             }
                         }
-
-                        if let Some(w) = found_for_target {
-                            info!(
-                                model = %model_id,
-                                context_window = w,
-                                "Resolved dynamic context window from provider API"
-                            );
-                            return Some(w);
-                        }
                     }
-                    Err(e) => {
-                        debug!(
-                            error = %e,
-                            endpoint = %endpoint_url,
-                            "Failed to parse provider /models response"
+
+                    if let Some(w) = found_for_target {
+                        info!(
+                            model = %model_id,
+                            context_window = w,
+                            "Resolved dynamic context window from provider API"
                         );
+                        return Some(w);
                     }
                 }
-            }
+                Err(e) => {
+                    debug!(
+                        error = %e,
+                        endpoint = %endpoint_url,
+                        "Failed to parse provider /models response"
+                    );
+                }
+            },
             Ok(resp) => {
                 debug!(
                     status = %resp.status(),
@@ -379,7 +377,10 @@ mod tests {
     #[test]
     fn test_resolve_heuristic_context_window() {
         // Gemini
-        assert_eq!(resolve_heuristic_context_window("ag/gemini-3.8-flash-high"), Some(1_048_576));
+        assert_eq!(
+            resolve_heuristic_context_window("ag/gemini-3.8-flash-high"),
+            Some(1_048_576)
+        );
         assert_eq!(resolve_heuristic_context_window("gemini-2.5-pro"), Some(2_000_000));
         assert_eq!(resolve_heuristic_context_window("gemini-2.5-flash"), Some(1_000_000));
 

@@ -60,8 +60,7 @@ pub use skill_service::{
     list_available_skills_with_repo_for_user, materialize_skills_for_agent, materialize_skills_for_agent_with_repo,
     materialize_skills_for_agent_with_repo_for_user, read_builtin_rule, read_builtin_skill, read_skill_info,
     resolve_skill_paths, scan_for_skills, scan_workspace_skills, scan_workspace_skills_bounded,
-    sync_builtin_skill_catalog_into_repo, sync_skill_catalog_into_repo,
-    sync_skill_catalog_into_repo_for_user,
+    sync_builtin_skill_catalog_into_repo, sync_skill_catalog_into_repo, sync_skill_catalog_into_repo_for_user,
 };
 pub use skill_service::{
     delete_assistant_rule, delete_assistant_skill, read_assistant_rule, read_assistant_skill, write_assistant_rule,

@@ -315,17 +315,16 @@ impl ConversationService {
                 .unwrap_or_default();
 
             if !enabled_skills.is_empty() {
-                let workspace_path = extra
-                    .get("workspace")
-                    .and_then(|v| v.as_str())
-                    .map(Path::new);
+                let workspace_path = extra.get("workspace").and_then(|v| v.as_str()).map(Path::new);
                 let resolved = self
                     .skill_resolver()
                     .resolve_skills_for_user_with_workspace(user_id, &enabled_skills, workspace_path)
                     .await;
 
-                let existing_commands: std::collections::HashSet<String> =
-                    commands.iter().map(|c| c.command.trim_start_matches('/').to_lowercase()).collect();
+                let existing_commands: std::collections::HashSet<String> = commands
+                    .iter()
+                    .map(|c| c.command.trim_start_matches('/').to_lowercase())
+                    .collect();
 
                 for skill in resolved {
                     let cmd_name = skill.name.clone();
@@ -353,14 +352,23 @@ impl ConversationService {
         // Spec-Driven Development (SDD) slash commands
         let sdd_commands = [
             ("spec new", "Launch new feature or bugfix spec wizard"),
-            ("spec status", "Display current spec phase, wave breakdown, and task progress card"),
-            ("spec run", "Execute specific or next available task (/spec run [task-id|next|all])"),
+            (
+                "spec status",
+                "Display current spec phase, wave breakdown, and task progress card",
+            ),
+            (
+                "spec run",
+                "Execute specific or next available task (/spec run [task-id|next|all])",
+            ),
             ("spec analyze", "Run deep requirement conflict & ambiguity analysis"),
         ];
 
         for (cmd, desc) in sdd_commands {
             let cmd_name = cmd.to_string();
-            if !commands.iter().any(|c| c.command.trim_start_matches('/').to_lowercase() == cmd_name) {
+            if !commands
+                .iter()
+                .any(|c| c.command.trim_start_matches('/').to_lowercase() == cmd_name)
+            {
                 commands.push(SlashCommandItem {
                     command: cmd_name,
                     description: desc.to_string(),

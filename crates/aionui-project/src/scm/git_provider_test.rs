@@ -128,7 +128,10 @@ async fn discover_reports_identity_capabilities_and_head() {
     assert!(found.capabilities.staging, "git has a staging area");
     assert!(found.capabilities.local_branches);
     assert!(found.capabilities.history_graph);
-    assert!(IScmProvider::history(&provider).is_some(), "advertised history has an accessor");
+    assert!(
+        IScmProvider::history(&provider).is_some(),
+        "advertised history has an accessor"
+    );
     assert!(!found.capabilities.remote_ops, "stage 2, not advertised yet");
     assert_eq!(found.state, ScmRepositoryState::Idle);
     assert!(!found.is_worktree, "a primary clone is not a worktree");
@@ -2738,7 +2741,10 @@ async fn parent_status_reports_change_when_submodule_commit_diverges() {
     let root = root_at("pe1", tmp.path(), "parent");
     let repos = provider.discover(&root).await.expect("discover ok");
 
-    let child = repos.iter().find(|r| r.root.relative_path == "sub1").expect("child repo");
+    let child = repos
+        .iter()
+        .find(|r| r.root.relative_path == "sub1")
+        .expect("child repo");
     assert!(child.is_submodule, "child is marked as a submodule");
     assert_eq!(child.submodule_of.as_deref(), Some("scm:pe1"));
     assert!(child.gitlink_diverged, "child gitlink divergence is detected");
@@ -2829,8 +2835,11 @@ async fn surfaces_nested_submodules_at_all_three_levels() {
 
     // In parent: add level1 submodule
     let sub1_repo = add_submodule_repo(&parent_repo, "child", level1_remote.path().to_str().unwrap());
-    sub1_repo.find_submodule("nested").expect("registered nested submodule")
-        .update(true, None).expect("initialize nested checkout");
+    sub1_repo
+        .find_submodule("nested")
+        .expect("registered nested submodule")
+        .update(true, None)
+        .expect("initialize nested checkout");
     assert!(sub1_repo.find_submodule("nested").unwrap().open().is_ok());
     commit_all(&parent_repo, "add child submodule");
 
@@ -2869,8 +2878,11 @@ async fn nested_submodule_file_diff_stage_and_discard() {
     commit_all(&level1_repo, "add nested submodule");
 
     let sub1_repo = add_submodule_repo(&parent_repo, "child", level1_remote.path().to_str().unwrap());
-    sub1_repo.find_submodule("nested").expect("registered nested submodule")
-        .update(true, None).expect("initialize nested checkout");
+    sub1_repo
+        .find_submodule("nested")
+        .expect("registered nested submodule")
+        .update(true, None)
+        .expect("initialize nested checkout");
     assert!(sub1_repo.find_submodule("nested").unwrap().open().is_ok());
     commit_all(&parent_repo, "add child submodule");
 
@@ -2897,7 +2909,12 @@ async fn nested_submodule_file_diff_stage_and_discard() {
         relative_path: "child/nested/a.txt".to_owned(),
     };
     let diff = provider
-        .diff(&nested_ref, &pe_relative_file, ContentRef::Committed, ContentRef::Working)
+        .diff(
+            &nested_ref,
+            &pe_relative_file,
+            ContentRef::Committed,
+            ContentRef::Working,
+        )
         .await
         .expect("diff ok");
     assert!(diff.patch.is_some());
@@ -2954,10 +2971,7 @@ async fn history_returns_linear_commits_in_topological_order() {
     };
 
     let history = crate::scm::IScmProvider::history(&provider).expect("history capability supported");
-    let res = history
-        .history(&repo_ref, None, None, None)
-        .await
-        .expect("history ok");
+    let res = history.history(&repo_ref, None, None, None).await.expect("history ok");
 
     assert_eq!(res.commits.len(), 2);
     assert_eq!(res.total, Some(2));
@@ -3051,7 +3065,9 @@ async fn history_multi_branch_merge_topology_and_pagination() {
     let c3 = commit_all(&repo, "commit 3 on feat");
 
     // Switch back to main and create merge commit
-    repo.set_head("refs/heads/master").or_else(|_| repo.set_head("refs/heads/main")).expect("checkout main");
+    repo.set_head("refs/heads/master")
+        .or_else(|_| repo.set_head("refs/heads/main"))
+        .expect("checkout main");
     repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
         .expect("checkout main workdir");
     write(dir.path(), "feat.txt", "feat file\n");
@@ -3066,7 +3082,14 @@ async fn history_multi_branch_merge_topology_and_pagination() {
     let p_main = repo.find_commit(c2).expect("find c2");
     let p_feat = repo.find_commit(c3).expect("find c3");
     let c_merge = repo
-        .commit(Some("HEAD"), &sig, &sig, "merge feat into main", &tree, &[&p_main, &p_feat])
+        .commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "merge feat into main",
+            &tree,
+            &[&p_main, &p_feat],
+        )
         .expect("merge commit");
 
     let provider = GitScmProvider::new();

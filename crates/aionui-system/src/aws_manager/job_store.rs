@@ -1,7 +1,7 @@
-use std::fs;
-use std::path::{Path, PathBuf};
 use aionui_api_types::{AwsCallerIdentity, AwsJobState, AwsLoginJobStatus};
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
 /// Internal persisted job record stored on disk.
@@ -61,18 +61,15 @@ impl AwsJobStore {
     /// Save or update a job record atomically on disk.
     pub fn save_job(&self, job: &AwsLoginJobRecord) -> Result<(), String> {
         let path = self.job_path(&job.job_id);
-        let content = serde_json::to_string_pretty(job)
-            .map_err(|e| format!("Failed to serialize job record: {e}"))?;
+        let content = serde_json::to_string_pretty(job).map_err(|e| format!("Failed to serialize job record: {e}"))?;
 
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
 
         let temp_path = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
-        fs::write(&temp_path, content)
-            .map_err(|e| format!("Failed to write temp job file: {e}"))?;
-        fs::rename(&temp_path, &path)
-            .map_err(|e| format!("Failed to atomically rename job file: {e}"))?;
+        fs::write(&temp_path, content).map_err(|e| format!("Failed to write temp job file: {e}"))?;
+        fs::rename(&temp_path, &path).map_err(|e| format!("Failed to atomically rename job file: {e}"))?;
 
         Ok(())
     }
@@ -130,10 +127,7 @@ impl AwsJobStore {
 
             let is_in_flight = matches!(
                 job.state,
-                AwsJobState::Starting
-                    | AwsJobState::NeedsBrowser
-                    | AwsJobState::NeedsUserCode
-                    | AwsJobState::Pending
+                AwsJobState::Starting | AwsJobState::NeedsBrowser | AwsJobState::NeedsUserCode | AwsJobState::Pending
             );
 
             if is_in_flight {
@@ -146,7 +140,8 @@ impl AwsJobStore {
                             "Terminating orphaned AWS CLI login process after service restart"
                         );
                         let _ = aionui_runtime::kill_pid_tree(pid).await;
-                        job.error_message = Some("Process was orphaned during service restart and was reaped.".to_string());
+                        job.error_message =
+                            Some("Process was orphaned during service restart and was reaped.".to_string());
                     } else {
                         job.error_message = Some("Service was restarted while login was in progress.".to_string());
                     }
@@ -161,7 +156,10 @@ impl AwsJobStore {
         }
 
         if reconciled > 0 {
-            info!(count = reconciled, "AWS CLI interactive login startup reconciliation complete");
+            info!(
+                count = reconciled,
+                "AWS CLI interactive login startup reconciliation complete"
+            );
         }
         reconciled
     }
@@ -251,21 +249,26 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = AwsJobStore::new(dir.path());
         let started_at = chrono::Utc::now().timestamp() - 2 * 86400;
-        for (job_id, state) in [("old-pending", AwsJobState::Pending), ("old-failed", AwsJobState::Failed)] {
-            store.save_job(&AwsLoginJobRecord {
-                job_id: job_id.to_string(),
-                profile_name: "dev-profile".to_string(),
-                auth_type: "sso".to_string(),
-                pid: None,
-                state,
-                started_at,
-                expires_at: started_at + 600,
-                verification_uri: None,
-                user_code: None,
-                sign_in_url: None,
-                error_message: None,
-                identity: None,
-            }).unwrap();
+        for (job_id, state) in [
+            ("old-pending", AwsJobState::Pending),
+            ("old-failed", AwsJobState::Failed),
+        ] {
+            store
+                .save_job(&AwsLoginJobRecord {
+                    job_id: job_id.to_string(),
+                    profile_name: "dev-profile".to_string(),
+                    auth_type: "sso".to_string(),
+                    pid: None,
+                    state,
+                    started_at,
+                    expires_at: started_at + 600,
+                    verification_uri: None,
+                    user_code: None,
+                    sign_in_url: None,
+                    error_message: None,
+                    identity: None,
+                })
+                .unwrap();
         }
 
         assert_eq!(store.reconcile_startup_jobs().await, 0);

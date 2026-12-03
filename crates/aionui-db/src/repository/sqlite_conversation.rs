@@ -149,7 +149,9 @@ impl SqliteConversationRepository {
             // Roll back so the snapshot write below can never land without
             // ownership being proven.
             if result.rows_affected() == 0 {
-                return Err(DbError::NotFound(format!("conversation {conversation_id} not found for user")));
+                return Err(DbError::NotFound(format!(
+                    "conversation {conversation_id} not found for user"
+                )));
             }
 
             if let Some(resolved_mcp_ids) = resolved_mcp_ids_json.as_deref() {
@@ -1250,13 +1252,12 @@ impl IConversationRepository for SqliteConversationRepository {
             }
 
             if let Some(expected) = expected_updated_at {
-                let current_updated_at: Option<TimestampMs> = sqlx::query_scalar(
-                    "SELECT updated_at FROM conversations WHERE user_id = ? AND id = ?",
-                )
-                .bind(user_id)
-                .bind(conversation_id)
-                .fetch_optional(&mut *connection)
-                .await?;
+                let current_updated_at: Option<TimestampMs> =
+                    sqlx::query_scalar("SELECT updated_at FROM conversations WHERE user_id = ? AND id = ?")
+                        .bind(user_id)
+                        .bind(conversation_id)
+                        .fetch_optional(&mut *connection)
+                        .await?;
 
                 if current_updated_at != Some(expected) {
                     return Err(DbError::Conflict(
@@ -1713,14 +1714,8 @@ impl IConversationRepository for SqliteConversationRepository {
         resolved_mcp_ids_json: Option<String>,
         updated_at: TimestampMs,
     ) -> Result<(), DbError> {
-        self.update_extra_and_mcp_snapshot_atomic(
-            user_id,
-            conversation_id,
-            extra,
-            resolved_mcp_ids_json,
-            updated_at,
-        )
-        .await
+        self.update_extra_and_mcp_snapshot_atomic(user_id, conversation_id, extra, resolved_mcp_ids_json, updated_at)
+            .await
     }
 }
 
@@ -2089,7 +2084,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(repo.get(&conv.user_id, &conv.id).await.unwrap().unwrap().updated_at, SENTINEL);
+        assert_eq!(
+            repo.get(&conv.user_id, &conv.id).await.unwrap().unwrap().updated_at,
+            SENTINEL
+        );
 
         // A presentation-only write: merge `extra`, pass `updated_at: None`.
         repo.update(
@@ -2106,7 +2104,10 @@ mod tests {
 
         let found = repo.get(&conv.user_id, &conv.id).await.unwrap().unwrap();
         assert!(found.extra.contains("folder-1"), "extra must be written: {found:?}");
-        assert_eq!(found.updated_at, SENTINEL, "updated_at: None must leave the column untouched");
+        assert_eq!(
+            found.updated_at, SENTINEL,
+            "updated_at: None must leave the column untouched"
+        );
 
         // And the positive control: `updated_at: Some` does write the column.
         const ADVANCED: TimestampMs = SENTINEL + 5000;
@@ -2120,7 +2121,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(repo.get(&conv.user_id, &conv.id).await.unwrap().unwrap().updated_at, ADVANCED);
+        assert_eq!(
+            repo.get(&conv.user_id, &conv.id).await.unwrap().unwrap().updated_at,
+            ADVANCED
+        );
     }
 
     #[tokio::test]

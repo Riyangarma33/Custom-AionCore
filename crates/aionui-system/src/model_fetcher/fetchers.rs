@@ -470,14 +470,8 @@ mod tests {
 
         let m1 = &parsed.data[1];
         assert_eq!(m1.id, "cx/gpt-5.6-sol");
-        assert_eq!(
-            m1.capabilities.as_ref().and_then(|c| c.context_window),
-            Some(372000)
-        );
-        assert_eq!(
-            m1.capabilities.as_ref().and_then(|c| c.max_output),
-            Some(32768)
-        );
+        assert_eq!(m1.capabilities.as_ref().and_then(|c| c.context_window), Some(372000));
+        assert_eq!(m1.capabilities.as_ref().and_then(|c| c.max_output), Some(32768));
 
         let m2 = &parsed.data[2];
         assert_eq!(m2.id, "simple-model");

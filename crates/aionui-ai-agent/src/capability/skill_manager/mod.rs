@@ -174,7 +174,8 @@ impl AcpSkillManager {
     }
 
     pub async fn discover_by_names_for_user(&self, user_id: &str, names: &[String]) -> Vec<SkillIndex> {
-        self.discover_by_names_for_user_with_workspace(user_id, names, None).await
+        self.discover_by_names_for_user_with_workspace(user_id, names, None)
+            .await
     }
 
     pub async fn discover_by_names_for_user_with_workspace(
@@ -282,7 +283,8 @@ impl AcpSkillManager {
         user_id: &str,
         names: &[String],
     ) -> Vec<aionui_session::SkillDirSpec> {
-        self.resolve_skill_dirs_for_user_with_workspace(user_id, names, None).await
+        self.resolve_skill_dirs_for_user_with_workspace(user_id, names, None)
+            .await
     }
 
     pub async fn resolve_skill_dirs_for_user_with_workspace(

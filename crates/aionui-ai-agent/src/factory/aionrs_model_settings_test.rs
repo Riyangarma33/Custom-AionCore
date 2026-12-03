@@ -3,8 +3,8 @@ use aion_types::message::ImageInputCapability;
 
 use crate::capability::image_input::resolve_image_input_capability;
 
-use crate::factory::aionrs::{MAX_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW, validate_context_window};
 use super::{resolve_aionrs_url_and_compat_with_mode, resolve_model_compat_overrides};
+use crate::factory::aionrs::{MAX_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW, validate_context_window};
 
 #[test]
 fn model_settings_resolve_explicit_vision_and_api_overrides() {

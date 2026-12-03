@@ -2819,7 +2819,10 @@ async fn delete_removes_aionrs_session_directory() {
 
     svc.delete("user_1", &conv.id).await.unwrap();
 
-    assert!(!session_dir.exists(), "aionrs-sessions/<cid> must be removed on conversation delete");
+    assert!(
+        !session_dir.exists(),
+        "aionrs-sessions/<cid> must be removed on conversation delete"
+    );
 }
 
 #[tokio::test]

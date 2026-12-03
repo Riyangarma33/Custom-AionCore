@@ -20,10 +20,7 @@ pub enum SpecError {
     },
 
     #[error("containment violation: path '{path}' escapes workspace '{workspace}'")]
-    ContainmentViolation {
-        path: PathBuf,
-        workspace: PathBuf,
-    },
+    ContainmentViolation { path: PathBuf, workspace: PathBuf },
 
     #[error("invalid spec file name: {filename}")]
     InvalidFileName { filename: String },

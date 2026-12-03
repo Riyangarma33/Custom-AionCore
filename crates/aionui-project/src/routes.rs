@@ -54,10 +54,22 @@ pub fn project_routes(state: ProjectRouterState) -> Router {
         .route("/api/projects/{project_id}/resolve-ref", post(resolve_ref))
         .route("/api/projects/{project_id}/specs", get(list_specs).post(create_spec))
         .route("/api/projects/{project_id}/specs/{spec_id}", get(get_spec))
-        .route("/api/projects/{project_id}/specs/{spec_id}/files/{filename}", put(update_spec_file))
-        .route("/api/projects/{project_id}/specs/{spec_id}/tasks/{task_id}", patch(patch_spec_task))
-        .route("/api/projects/{project_id}/specs/{spec_id}/phase", post(transition_spec_phase))
-        .route("/api/projects/{project_id}/specs/{spec_id}/link", post(link_spec_conversation))
+        .route(
+            "/api/projects/{project_id}/specs/{spec_id}/files/{filename}",
+            put(update_spec_file),
+        )
+        .route(
+            "/api/projects/{project_id}/specs/{spec_id}/tasks/{task_id}",
+            patch(patch_spec_task),
+        )
+        .route(
+            "/api/projects/{project_id}/specs/{spec_id}/phase",
+            post(transition_spec_phase),
+        )
+        .route(
+            "/api/projects/{project_id}/specs/{spec_id}/link",
+            post(link_spec_conversation),
+        )
         .with_state(state)
 }
 
@@ -368,29 +380,32 @@ impl From<SpecError> for ApiError {
         match err {
             SpecError::SpecNotFound { id } => ApiError::NotFound(format!("spec not found: {id}")),
             SpecError::TaskNotFound { id } => ApiError::NotFound(format!("task not found: {id}")),
-            SpecError::SpecAlreadyExists { id } => {
-                ApiError::coded(StatusCode::CONFLICT, "spec_already_exists", format!("spec already exists: {id}"), None)
-            }
-            SpecError::ConcurrentModification { file, disk_mtime, expected_mtime } => {
-                ApiError::coded(
-                    StatusCode::CONFLICT,
-                    "concurrent_modification",
-                    format!("concurrent modification on {file}: disk mtime {disk_mtime} differs from expected {expected_mtime}"),
-                    Some(json!({ "file": file, "disk_mtime": disk_mtime, "expected_mtime": expected_mtime })),
-                )
-            }
-            SpecError::ContainmentViolation { path, workspace } => {
-                ApiError::Forbidden(format!("containment violation: path '{path:?}' escapes workspace '{workspace:?}'"))
-            }
+            SpecError::SpecAlreadyExists { id } => ApiError::coded(
+                StatusCode::CONFLICT,
+                "spec_already_exists",
+                format!("spec already exists: {id}"),
+                None,
+            ),
+            SpecError::ConcurrentModification {
+                file,
+                disk_mtime,
+                expected_mtime,
+            } => ApiError::coded(
+                StatusCode::CONFLICT,
+                "concurrent_modification",
+                format!(
+                    "concurrent modification on {file}: disk mtime {disk_mtime} differs from expected {expected_mtime}"
+                ),
+                Some(json!({ "file": file, "disk_mtime": disk_mtime, "expected_mtime": expected_mtime })),
+            ),
+            SpecError::ContainmentViolation { path, workspace } => ApiError::Forbidden(format!(
+                "containment violation: path '{path:?}' escapes workspace '{workspace:?}'"
+            )),
             SpecError::InvalidFileName { filename } => {
                 ApiError::BadRequest(format!("invalid spec file name: {filename}"))
             }
-            SpecError::Io { path, source } => {
-                ApiError::Internal(format!("io error on {path:?}: {source}"))
-            }
-            SpecError::Serialization(msg) => {
-                ApiError::Internal(format!("serialization error: {msg}"))
-            }
+            SpecError::Io { path, source } => ApiError::Internal(format!("io error on {path:?}: {source}")),
+            SpecError::Serialization(msg) => ApiError::Internal(format!("serialization error: {msg}")),
         }
     }
 }

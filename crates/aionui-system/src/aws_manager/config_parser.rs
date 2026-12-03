@@ -1,15 +1,16 @@
+use aionui_api_types::{
+    AwsProfileAuthMethod, AwsProfileSummary, AwsSaveProfileRequest, AwsSaveSsoSessionRequest, AwsSsoSessionSummary,
+};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use aionui_api_types::{
-    AwsProfileAuthMethod, AwsProfileSummary, AwsSaveProfileRequest, AwsSaveSsoSessionRequest,
-    AwsSsoSessionSummary,
-};
 use tracing::{info, warn};
 
 /// Default paths helper for AWS configuration.
 pub fn default_aws_dir() -> PathBuf {
-    dirs::home_dir().map(|h| h.join(".aws")).unwrap_or_else(|| PathBuf::from(".aws"))
+    dirs::home_dir()
+        .map(|h| h.join(".aws"))
+        .unwrap_or_else(|| PathBuf::from(".aws"))
 }
 
 pub fn default_config_path() -> PathBuf {
@@ -416,11 +417,7 @@ where
 /// If `ranges` has 1 or more entries:
 ///   - Removes all subsequent duplicate ranges in reverse order (preserving line indices for earlier lines).
 ///   - Splices `new_section` into the first matching range.
-fn replace_or_append_section(
-    lines: &mut Vec<String>,
-    ranges: &[(usize, usize)],
-    new_section: Vec<String>,
-) {
+fn replace_or_append_section(lines: &mut Vec<String>, ranges: &[(usize, usize)], new_section: Vec<String>) {
     if ranges.is_empty() {
         if !lines.is_empty() && !lines.last().map(|s| s.trim().is_empty()).unwrap_or(false) {
             lines.push(String::new());
@@ -453,11 +450,7 @@ fn delete_section_ranges(lines: &mut Vec<String>, ranges: &[(usize, usize)]) {
 }
 
 /// Save or update a profile in `config` (and optionally `credentials` if static keys are supplied).
-pub fn save_profile(
-    config_path: &Path,
-    creds_path: &Path,
-    req: &AwsSaveProfileRequest,
-) -> Result<(), String> {
+pub fn save_profile(config_path: &Path, creds_path: &Path, req: &AwsSaveProfileRequest) -> Result<(), String> {
     let name = req.name.trim();
     if name.is_empty() {
         return Err("Profile name cannot be empty".to_string());
@@ -562,23 +555,20 @@ pub fn save_profile(
 
     let is_target = |inner: &str| {
         let (st, sec_name) = parse_section_header(inner);
-        (st == SectionType::Profile || (st == SectionType::Other && sec_name == "default"))
-            && sec_name == search_name
+        (st == SectionType::Profile || (st == SectionType::Other && sec_name == "default")) && sec_name == search_name
     };
     let ranges = find_section_ranges(&lines, is_target);
     replace_or_append_section(&mut lines, &ranges, new_section);
 
     let updated_config = lines.join("\n") + "\n";
-    write_file_atomically(config_path, &updated_config)
-        .map_err(|e| format!("Failed to write AWS config: {e}"))?;
+    write_file_atomically(config_path, &updated_config).map_err(|e| format!("Failed to write AWS config: {e}"))?;
 
     // Handle credentials if static key provided
     if let (Some(access_key), Some(secret_key)) = (&req.aws_access_key_id, &req.aws_secret_access_key) {
         let access_key = access_key.trim();
         let secret_key = secret_key.trim();
         if !access_key.is_empty() && !secret_key.is_empty() {
-            create_backup_copy(creds_path)
-                .map_err(|e| format!("Failed to backup AWS credentials: {e}"))?;
+            create_backup_copy(creds_path).map_err(|e| format!("Failed to backup AWS credentials: {e}"))?;
             let existing_creds = if creds_path.exists() {
                 fs::read_to_string(creds_path).map_err(|e| format!("Failed to read credentials: {e}"))?
             } else {
@@ -603,7 +593,8 @@ pub fn save_profile(
     } else if let Some(old_name) = rename_from {
         // If profile was renamed and had credentials under old_name, rename the credentials section
         if creds_path.exists() {
-            let existing_creds = fs::read_to_string(creds_path).map_err(|e| format!("Failed to read credentials: {e}"))?;
+            let existing_creds =
+                fs::read_to_string(creds_path).map_err(|e| format!("Failed to read credentials: {e}"))?;
             let mut cred_lines: Vec<String> = existing_creds.lines().map(|s| s.to_string()).collect();
             let is_cred_target = |inner: &str| clean_name(inner) == old_name;
             let c_ranges = find_section_ranges(&cred_lines, is_cred_target);
@@ -642,8 +633,7 @@ pub fn delete_profile(config_path: &Path, creds_path: &Path, name: &str) -> Resu
 
         let is_target = |inner: &str| {
             let (st, sec_name) = parse_section_header(inner);
-            (st == SectionType::Profile || (st == SectionType::Other && sec_name == "default"))
-                && sec_name == name
+            (st == SectionType::Profile || (st == SectionType::Other && sec_name == "default")) && sec_name == name
         };
         let ranges = find_section_ranges(&lines, is_target);
         if !ranges.is_empty() {
@@ -714,10 +704,7 @@ pub fn load_all_sso_sessions(config_path: &Path) -> Vec<AwsSsoSessionSummary> {
 }
 
 /// Save or update an [sso-session <name>] section in ~/.aws/config with backup
-pub fn save_sso_session(
-    config_path: &Path,
-    req: &AwsSaveSsoSessionRequest,
-) -> Result<(), String> {
+pub fn save_sso_session(config_path: &Path, req: &AwsSaveSsoSessionRequest) -> Result<(), String> {
     let name = req.name.trim();
     if name.is_empty() {
         return Err("SSO session name cannot be empty".to_string());
@@ -768,8 +755,7 @@ pub fn save_sso_session(
     replace_or_append_section(&mut lines, &ranges, new_section);
 
     let updated_config = lines.join("\n") + "\n";
-    write_file_atomically(config_path, &updated_config)
-        .map_err(|e| format!("Failed to write AWS config: {e}"))?;
+    write_file_atomically(config_path, &updated_config).map_err(|e| format!("Failed to write AWS config: {e}"))?;
 
     Ok(())
 }
@@ -781,7 +767,10 @@ mod tests {
 
     #[test]
     fn test_parse_section_header() {
-        assert_eq!(parse_section_header("default"), (SectionType::Profile, "default".to_string()));
+        assert_eq!(
+            parse_section_header("default"),
+            (SectionType::Profile, "default".to_string())
+        );
         assert_eq!(
             parse_section_header("profile 'Sadewa Federation'"),
             (SectionType::Profile, "Sadewa Federation".to_string())
@@ -876,7 +865,10 @@ aws_secret_access_key = SECRET_ACCESS_KEY_THAT_MUST_NEVER_LEAK
 
         let sfa = profiles.iter().find(|p| p.name == "AryaNoble - SFA").unwrap();
         assert_eq!(sfa.auth_method, AwsProfileAuthMethod::Sso);
-        assert_eq!(sfa.sso_start_url.as_deref(), Some("https://aryanoble-sso.awsapps.com/start/#/"));
+        assert_eq!(
+            sfa.sso_start_url.as_deref(),
+            Some("https://aryanoble-sso.awsapps.com/start/#/")
+        );
         assert_eq!(sfa.sso_region.as_deref(), Some("ap-southeast-3"));
 
         let fresnel = profiles.iter().find(|p| p.name == "Fresnel").unwrap();

@@ -30,7 +30,13 @@ mod tests {
         assert_eq!(waves[0].tasks[0].id, "1");
         assert_eq!(waves[0].tasks[0].status, TaskStatus::Todo);
         assert_eq!(waves[0].tasks[0].refs, vec!["REQ-1.1", "REQ-1.2"]);
-        assert!(waves[0].tasks[0].description.as_ref().unwrap().contains("Detail notes for architecture"));
+        assert!(
+            waves[0].tasks[0]
+                .description
+                .as_ref()
+                .unwrap()
+                .contains("Detail notes for architecture")
+        );
 
         assert_eq!(waves[0].tasks[1].id, "1.1");
         assert_eq!(waves[0].tasks[1].parent_id.as_deref(), Some("1"));
@@ -62,7 +68,8 @@ mod tests {
 
     #[test]
     fn parses_bracket_refs_without_falling_through_malformed_parenthesized_refs() {
-        let markdown = "### Wave 1\n- [ ] 1. Task [Refs: REQ-1, , REQ-2]\n- [ ] 2. Task (Refs: unclosed [Refs: REQ-3]\n";
+        let markdown =
+            "### Wave 1\n- [ ] 1. Task [Refs: REQ-1, , REQ-2]\n- [ ] 2. Task (Refs: unclosed [Refs: REQ-3]\n";
         let waves = parse_tasks_document(markdown);
         let tasks = &waves[0].tasks;
         assert_eq!(tasks.len(), 2);

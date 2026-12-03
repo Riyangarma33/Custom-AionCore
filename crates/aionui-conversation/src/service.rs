@@ -23,11 +23,11 @@ use aionui_api_types::{
     EnsureConversationRuntimeResponse, ForkCapabilityView, ForkConversationRequest, ListConversationsQuery,
     ListMessagesQuery, McpRuntimeSnapshot, MessageListResponse, MessageResponse, MessageSearchResponse,
     PromptCapabilityView, RevertConversationRequest, RevertConversationResponse, RevertedMessageSummary,
-    SearchMessagesQuery, SendMessageRequest, SendMessageResponse, SessionMcpServer,
-    SessionMcpTransport, TEAM_MCP_SERVER_NAME, TeamMcpSelection, TeamSessionBinding, UpdateConversationArtifactRequest,
+    SearchMessagesQuery, SendMessageRequest, SendMessageResponse, SessionMcpServer, SessionMcpTransport,
+    TEAM_MCP_SERVER_NAME, TeamMcpSelection, TeamSessionBinding, UpdateConversationArtifactRequest,
     UpdateConversationRequest, UpdateConversationRuntimeBindingsRequest, UpdateConversationRuntimeBindingsResponse,
-    WebSocketMessage, assistant_avatar_response_value,
-    assistant_avatar_response_value_with_version, assistant_mcp_binding_fingerprint,
+    WebSocketMessage, assistant_avatar_response_value, assistant_avatar_response_value_with_version,
+    assistant_mcp_binding_fingerprint,
 };
 use aionui_api_types::{ChatFileRef, SessionRef};
 use aionui_common::{
@@ -3115,13 +3115,8 @@ impl ConversationService {
             .and_then(|v| v.as_str())
             .unwrap_or("");
 
-        aionui_ai_agent::rewind_aionrs_session(
-            &session_dir,
-            parent_workspace,
-            id,
-            rewind_boundary,
-        )
-        .map_err(|e| ConversationError::internal(format!("Failed to rewind session state on disk: {e}")))?;
+        aionui_ai_agent::rewind_aionrs_session(&session_dir, parent_workspace, id, rewind_boundary)
+            .map_err(|e| ConversationError::internal(format!("Failed to rewind session state on disk: {e}")))?;
 
         // If an in-memory worker task exists, evict it so subsequent turns reload the truncated session.
         if self.task_manager.get_task(id).is_some() {
@@ -4807,11 +4802,10 @@ impl ConversationService {
                 "conversation '{conversation_id}' has no resolvable agent type; cannot resolve the MCP snapshot"
             ),
         })?;
-        let mut extra: serde_json::Value = serde_json::from_str(&row.extra).map_err(|error| {
-            ConversationError::BadRequest {
+        let mut extra: serde_json::Value =
+            serde_json::from_str(&row.extra).map_err(|error| ConversationError::BadRequest {
                 reason: format!("conversation '{conversation_id}' has a corrupted extra payload: {error}"),
-            }
-        })?;
+            })?;
 
         // ---- Desired MCP selection (explicit, or the current one) ---------
         let requested_mcp_ids = req.mcp_server_ids.as_ref().map(|ids| {
@@ -4851,10 +4845,7 @@ impl ConversationService {
                 // Resolve against the user's mounted skills (including workspace skills); unknown names are
                 // rejected explicitly so the UI never persists a selection the
                 // runtime cannot honor.
-                let workspace_path = extra
-                    .get("workspace")
-                    .and_then(|v| v.as_str())
-                    .map(Path::new);
+                let workspace_path = extra.get("workspace").and_then(|v| v.as_str()).map(Path::new);
                 let resolved = self
                     .skill_resolver
                     .resolve_skills_for_user_with_workspace(user_id, names, workspace_path)
@@ -4893,24 +4884,23 @@ impl ConversationService {
 
         // ---- Persist: extra + snapshot in ONE transaction ------------------
         extra["mcp_server_ids"] = serde_json::json!(runtime_snapshot.mcp_server_ids);
-        extra["mcp_servers"] = serde_json::to_value(&runtime_snapshot.mcp_servers).map_err(|error| {
-            ConversationError::BadRequest {
+        extra["mcp_servers"] =
+            serde_json::to_value(&runtime_snapshot.mcp_servers).map_err(|error| ConversationError::BadRequest {
                 reason: format!("failed to serialize the MCP server list: {error}"),
-            }
-        })?;
-        extra["mcp_statuses"] = serde_json::to_value(&runtime_snapshot.mcp_statuses).map_err(|error| {
-            ConversationError::BadRequest {
+            })?;
+        extra["mcp_statuses"] =
+            serde_json::to_value(&runtime_snapshot.mcp_statuses).map_err(|error| ConversationError::BadRequest {
                 reason: format!("failed to serialize the MCP statuses: {error}"),
-            }
-        })?;
+            })?;
         // Mirror create(): the `session_mcp_servers` key only exists when
         // there is something to record (or already was).
         if !runtime_snapshot.session_mcp_servers.is_empty() || extra.get("session_mcp_servers").is_some() {
-            extra["session_mcp_servers"] = serde_json::to_value(&runtime_snapshot.session_mcp_servers).map_err(
-                |error| ConversationError::BadRequest {
-                    reason: format!("failed to serialize the session MCP servers: {error}"),
-                },
-            )?;
+            extra["session_mcp_servers"] =
+                serde_json::to_value(&runtime_snapshot.session_mcp_servers).map_err(|error| {
+                    ConversationError::BadRequest {
+                        reason: format!("failed to serialize the session MCP servers: {error}"),
+                    }
+                })?;
         }
         if requested_skills.is_some() {
             extra["skills"] = serde_json::json!(skills_list);
@@ -4918,18 +4908,22 @@ impl ConversationService {
         // The snapshot row only exists for conversations created through the
         // assistant/snapshot flow; for plain aionrs conversations there is
         // nothing to rewrite and `extra` remains the single source of truth.
-        let resolved_mcp_ids_json =
-            if self.conversation_repo.get_assistant_snapshot(user_id, conversation_id).await?.is_some() {
-                Some(
-                    serde_json::to_string(&runtime_snapshot.mcp_server_ids).map_err(|error| {
-                        ConversationError::BadRequest {
-                            reason: format!("failed to serialize the resolved MCP ids: {error}"),
-                        }
-                    })?,
-                )
-            } else {
-                None
-            };
+        let resolved_mcp_ids_json = if self
+            .conversation_repo
+            .get_assistant_snapshot(user_id, conversation_id)
+            .await?
+            .is_some()
+        {
+            Some(
+                serde_json::to_string(&runtime_snapshot.mcp_server_ids).map_err(|error| {
+                    ConversationError::BadRequest {
+                        reason: format!("failed to serialize the resolved MCP ids: {error}"),
+                    }
+                })?,
+            )
+        } else {
+            None
+        };
 
         self.conversation_repo
             .update_extra_and_mcp_snapshot_atomic(
@@ -5071,8 +5065,15 @@ impl ConversationService {
             }
         }
 
-        self.build_runtime_mcp_snapshot(user_id, Some(&registry_ids), &session_servers, &failed_statuses, agent_type, extra)
-            .await
+        self.build_runtime_mcp_snapshot(
+            user_id,
+            Some(&registry_ids),
+            &session_servers,
+            &failed_statuses,
+            agent_type,
+            extra,
+        )
+        .await
     }
 
     #[tracing::instrument(skip_all, fields(user_id = %user_id, conversation_id = %conversation_id))]
