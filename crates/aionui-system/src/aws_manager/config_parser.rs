@@ -120,10 +120,11 @@ pub fn parse_ini_file(content: &str) -> Vec<IniSection> {
 
         if let Some(sec) = current_section.as_mut() {
             sec.raw_lines.push(line.to_string());
-            if !trimmed.starts_with('#') && !trimmed.starts_with(';') {
-                if let Some((k, v)) = trimmed.split_once('=') {
-                    sec.properties.push((k.trim().to_string(), v.trim().to_string()));
-                }
+            if !trimmed.starts_with('#')
+                && !trimmed.starts_with(';')
+                && let Some((k, v)) = trimmed.split_once('=')
+            {
+                sec.properties.push((k.trim().to_string(), v.trim().to_string()));
             }
         }
     }
@@ -208,15 +209,16 @@ pub fn load_all_profiles(config_path: &Path, creds_path: &Path) -> Vec<AwsProfil
     let mut profile_config_map: HashMap<String, &IniSection> = HashMap::new();
 
     for sec in &config_sections {
-        if sec.section_type == SectionType::Profile || (sec.section_type == SectionType::Other && sec.name == "default") {
-            if !profile_config_map.contains_key(&sec.name) {
-                profile_names.push(sec.name.clone());
-                profile_config_map.insert(sec.name.clone(), sec);
-            }
+        if (sec.section_type == SectionType::Profile
+            || (sec.section_type == SectionType::Other && sec.name == "default"))
+            && !profile_config_map.contains_key(&sec.name)
+        {
+            profile_names.push(sec.name.clone());
+            profile_config_map.insert(sec.name.clone(), sec);
         }
     }
 
-    for (name, _) in &credentials_by_profile {
+    for name in credentials_by_profile.keys() {
         if !profile_config_map.contains_key(name) && !profile_names.contains(name) {
             profile_names.push(name.clone());
         }
@@ -277,14 +279,14 @@ pub fn load_all_profiles(config_path: &Path, creds_path: &Path) -> Vec<AwsProfil
         }
 
         // If profile links to an sso-session, resolve session-level start_url and region if missing
-        if let Some(sess_name) = &sso_session {
-            if let Some((sess_url, sess_reg)) = sso_sessions.get(sess_name) {
-                if sso_start_url.is_none() {
-                    sso_start_url = sess_url.clone();
-                }
-                if sso_region.is_none() {
-                    sso_region = sess_reg.clone();
-                }
+        if let Some(sess_name) = &sso_session
+            && let Some((sess_url, sess_reg)) = sso_sessions.get(sess_name)
+        {
+            if sso_start_url.is_none() {
+                sso_start_url = sess_url.clone();
+            }
+            if sso_region.is_none() {
+                sso_region = sess_reg.clone();
             }
         }
 
@@ -707,7 +709,7 @@ pub fn load_all_sso_sessions(config_path: &Path) -> Vec<AwsSsoSessionSummary> {
             });
         }
     }
-    sessions.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    sessions.sort_by_key(|session| session.name.to_lowercase());
     sessions
 }
 
@@ -800,6 +802,21 @@ mod tests {
             parse_section_header("login-session 'session-1'"),
             (SectionType::LoginSession, "session-1".to_string())
         );
+    }
+
+    #[test]
+    fn test_sso_sessions_sort_case_insensitively_with_stable_ties() {
+        let dir = tempdir().unwrap();
+        let config_path = dir.path().join("config");
+        fs::write(
+            &config_path,
+            "[sso-session zulu]\n[sso-session Alpha]\n[sso-session alpha]\n[sso-session Bravo]\n",
+        )
+        .unwrap();
+
+        let sessions = load_all_sso_sessions(&config_path);
+        let names: Vec<_> = sessions.iter().map(|session| session.name.as_str()).collect();
+        assert_eq!(names, ["Alpha", "alpha", "Bravo", "zulu"]);
     }
 
     #[test]

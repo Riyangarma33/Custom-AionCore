@@ -23,7 +23,7 @@ aws-sdk-bedrock.workspace = true
 semver.workspace = true
 dirs.workspace = true
 regex.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 chrono.workspace = true
 
 [target.'cfg(windows)'.dependencies]

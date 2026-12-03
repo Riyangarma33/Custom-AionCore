@@ -138,6 +138,56 @@ async fn test_conversation_creation_discovers_workspace_skills_without_auto_enab
     assert_eq!(ws_skills.len(), 1);
     assert_eq!(ws_skills[0]["name"], "ops-aws");
     assert_eq!(ws_skills[0]["description"], "AWS Infrastructure Guardian");
+    assert_eq!(created.extra["suggested_skills"], created.extra["workspace_skills"]);
+
+    // A legacy row missing discovery metadata is backfilled on read and persisted.
+    let mut legacy_extra = created.extra.clone();
+    let obj = legacy_extra.as_object_mut().unwrap();
+    obj.remove("workspace_skills");
+    obj.remove("suggested_skills");
+    sqlx::query("UPDATE conversations SET extra = ? WHERE id = ? AND user_id = ?")
+        .bind(legacy_extra.to_string())
+        .bind(&created.id)
+        .bind("user_test")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let backfilled = svc.get("user_test", &created.id).await.unwrap();
+    assert_eq!(backfilled.extra["workspace_skills"], created.extra["workspace_skills"]);
+    assert_eq!(backfilled.extra["suggested_skills"], created.extra["workspace_skills"]);
+    let stored: String = sqlx::query_scalar("SELECT extra FROM conversations WHERE id = ? AND user_id = ?")
+        .bind(&created.id)
+        .bind("user_test")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(stored["workspace_skills"], created.extra["workspace_skills"]);
+    assert_eq!(stored["suggested_skills"], created.extra["workspace_skills"]);
+
+    // Existing discovery metadata, including an empty array, must not be rescanned.
+    for existing in [json!([]), created.extra["workspace_skills"].clone()] {
+        let mut extra = backfilled.extra.clone();
+        extra["workspace_skills"] = existing.clone();
+        extra["suggested_skills"] = json!(["preserve-existing-alias"]);
+        sqlx::query("UPDATE conversations SET extra = ? WHERE id = ? AND user_id = ?")
+            .bind(extra.to_string())
+            .bind(&created.id)
+            .bind("user_test")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let fetched = svc.get("user_test", &created.id).await.unwrap();
+        assert_eq!(fetched.extra["workspace_skills"], existing);
+        assert_eq!(fetched.extra["suggested_skills"], json!(["preserve-existing-alias"]));
+    }
+    sqlx::query("UPDATE conversations SET extra = ? WHERE id = ? AND user_id = ?")
+        .bind(backfilled.extra.to_string())
+        .bind(&created.id)
+        .bind("user_test")
+        .execute(db.pool())
+        .await
+        .unwrap();
 
     // 2. Disabled skill does NOT appear in slash commands
     let slash_cmds = svc.get_slash_commands("user_test", &created.id).await.unwrap();

@@ -1349,12 +1349,12 @@ impl ConversationService {
         if let Some(workspace_str) = extra.get("workspace").and_then(|v| v.as_str()) {
             let ws_path = Path::new(workspace_str);
             let discovered = aionui_extension::scan_workspace_skills(ws_path).await;
-            if !discovered.is_empty() {
-                if let Some(obj) = extra.as_object_mut() {
-                    let discovered_val = serde_json::to_value(&discovered).unwrap_or(serde_json::Value::Null);
-                    obj.insert("workspace_skills".to_owned(), discovered_val.clone());
-                    obj.insert("suggested_skills".to_owned(), discovered_val);
-                }
+            if !discovered.is_empty()
+                && let Some(obj) = extra.as_object_mut()
+            {
+                let discovered_val = serde_json::to_value(&discovered).unwrap_or(serde_json::Value::Null);
+                obj.insert("workspace_skills".to_owned(), discovered_val.clone());
+                obj.insert("suggested_skills".to_owned(), discovered_val);
             }
         }
 
@@ -5499,17 +5499,17 @@ impl ConversationService {
         let mut mutated = backfill_skills_if_missing(extra, &auto_inject);
         mutated |= backfill_cron_job_id_alias(extra);
 
-        if extra.get("workspace_skills").is_none() {
-            if let Some(workspace_str) = extra.get("workspace").and_then(|v| v.as_str()) {
-                let ws_path = Path::new(workspace_str);
-                let discovered = aionui_extension::scan_workspace_skills(ws_path).await;
-                if !discovered.is_empty() {
-                    let discovered_val = serde_json::to_value(&discovered).unwrap_or(serde_json::Value::Null);
-                    if let Some(obj) = extra.as_object_mut() {
-                        obj.insert("workspace_skills".to_owned(), discovered_val.clone());
-                        obj.insert("suggested_skills".to_owned(), discovered_val);
-                        mutated = true;
-                    }
+        if extra.get("workspace_skills").is_none()
+            && let Some(workspace_str) = extra.get("workspace").and_then(|v| v.as_str())
+        {
+            let ws_path = Path::new(workspace_str);
+            let discovered = aionui_extension::scan_workspace_skills(ws_path).await;
+            if !discovered.is_empty() {
+                let discovered_val = serde_json::to_value(&discovered).unwrap_or(serde_json::Value::Null);
+                if let Some(obj) = extra.as_object_mut() {
+                    obj.insert("workspace_skills".to_owned(), discovered_val.clone());
+                    obj.insert("suggested_skills".to_owned(), discovered_val);
+                    mutated = true;
                 }
             }
         }

@@ -182,17 +182,16 @@ pub(super) async fn build(
     compat_overrides.context_window = model_overrides.context_window;
 
     // Dynamically resolve context window from provider API or heuristic if no explicit DB override
-    if compat_overrides.context_window.is_none() {
-        if let Some(dynamic_window) = crate::factory::provider_model_context::resolve_dynamic_context_window(
+    if compat_overrides.context_window.is_none()
+        && let Some(dynamic_window) = crate::factory::provider_model_context::resolve_dynamic_context_window(
             &row.platform,
             &row.base_url,
             &api_key,
             &model_id,
         )
         .await
-        {
-            compat_overrides.context_window = Some(dynamic_window);
-        }
+    {
+        compat_overrides.context_window = Some(dynamic_window);
     }
 
     if provider == "openai" {
@@ -222,8 +221,10 @@ pub(super) async fn build(
         &ctx.conversation_id,
         overrides.fork.as_ref(),
         &ctx.user_id,
-        &provider,
-        &model_id,
+        SessionModel {
+            provider: &provider,
+            model: &model_id,
+        },
         deps.conversation_repo.as_ref(),
     )
     .await?;
@@ -318,10 +319,10 @@ fn extract_user_content_blocks(content_str: &str) -> Vec<ContentBlock> {
             .and_then(|v| v.as_str())
             .or_else(|| val.get("text").and_then(|v| v.as_str()))
             .or_else(|| val.as_str());
-        if let Some(t) = text {
-            if !t.is_empty() {
-                blocks.push(ContentBlock::Text { text: t.to_string() });
-            }
+        if let Some(t) = text
+            && !t.is_empty()
+        {
+            blocks.push(ContentBlock::Text { text: t.to_string() });
         }
     } else if !content_str.is_empty() {
         blocks.push(ContentBlock::Text { text: content_str.to_string() });
@@ -462,6 +463,11 @@ pub fn rehydrate_messages_from_db(rows: &[MessageRow]) -> Vec<Message> {
     messages
 }
 
+struct SessionModel<'a> {
+    provider: &'a str,
+    model: &'a str,
+}
+
 /// Resolve the session an aionrs build starts from.
 ///
 /// Order: an existing session for this conversation (primary layout, then the
@@ -481,10 +487,10 @@ async fn resolve_build_session(
     conversation_id: &str,
     fork: Option<&ForkSpec>,
     user_id: &str,
-    provider: &str,
-    model: &str,
+    session_model: SessionModel<'_>,
     conversation_repo: Option<&Arc<dyn IConversationRepository>>,
 ) -> Result<Option<Session>, AgentError> {
+    let SessionModel { provider, model } = session_model;
     let session_mgr = SessionManager::new(session_directory.to_path_buf(), SESSION_MAX_RETENTION);
     if let Ok(mut session) = session_mgr.load(conversation_id) {
         if !session.messages.is_empty() {
@@ -1473,25 +1479,26 @@ fn build_spec_context_prompt(workspace: &Path, spec_id: &str) -> Option<String> 
         workspace.join(".kiro").join("steering"),
     ];
     for root in steering_roots {
-        if root.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(root) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md") {
-                        if let Some(content) = read_bounded(path.clone(), 1500) {
-                            steering_snippets.push(format!("### {}\n{}", path.file_name().unwrap_or_default().to_string_lossy(), content));
-                        }
-                    }
+        if root.is_dir()
+            && let Ok(entries) = std::fs::read_dir(root)
+        {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file()
+                    && path.extension().and_then(|s| s.to_str()) == Some("md")
+                    && let Some(content) = read_bounded(path.clone(), 1500)
+                {
+                    steering_snippets.push(format!("### {}\n{}", path.file_name().unwrap_or_default().to_string_lossy(), content));
                 }
             }
         }
     }
     for root_file in ["AGENTS.md", "CLAUDE.md"] {
         let p = workspace.join(root_file);
-        if p.is_file() {
-            if let Some(content) = read_bounded(p, 2500) {
-                steering_snippets.push(format!("### {root_file}\n{content}"));
-            }
+        if p.is_file()
+            && let Some(content) = read_bounded(p, 2500)
+        {
+            steering_snippets.push(format!("### {root_file}\n{content}"));
         }
     }
 
@@ -2827,8 +2834,10 @@ mod tests {
             conversation_id,
             fork,
             "test-user",
-            "anthropic",
-            "test-model",
+            SessionModel {
+                provider: "anthropic",
+                model: "test-model",
+            },
             None,
         )
         .await
@@ -3032,8 +3041,10 @@ mod tests {
             conv_id,
             None,
             user_id,
-            "anthropic",
-            "claude-sonnet-4-20250514",
+            SessionModel {
+                provider: "anthropic",
+                model: "claude-sonnet-4-20250514",
+            },
             Some(&repo),
         )
         .await
@@ -3135,8 +3146,10 @@ mod tests {
             conv_id,
             None,
             user_id,
-            "anthropic",
-            "claude-sonnet-4-20250514",
+            SessionModel {
+                provider: "anthropic",
+                model: "claude-sonnet-4-20250514",
+            },
             Some(&repo),
         )
         .await
@@ -3206,8 +3219,10 @@ mod tests {
             conv_id,
             None,
             user_id,
-            "anthropic",
-            "test-model",
+            SessionModel {
+                provider: "anthropic",
+                model: "test-model",
+            },
             Some(&repo),
         )
         .await

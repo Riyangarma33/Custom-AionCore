@@ -209,23 +209,22 @@ impl AwsManagerService {
         // Check per-profile active lock
         {
             let active = self.active_profiles.lock().await;
-            if let Some(existing_job_id) = active.get(profile) {
-                if let Some(record) = self.job_store.load_job(existing_job_id) {
-                    if matches!(
-                        record.state,
-                        AwsJobState::Starting
-                            | AwsJobState::NeedsBrowser
-                            | AwsJobState::NeedsUserCode
-                            | AwsJobState::Pending
-                    ) {
-                        info!(
-                            profile,
-                            job_id = %existing_job_id,
-                            "Attaching to existing in-flight AWS login job"
-                        );
-                        return Ok(AwsLoginJobStatus::from(&record));
-                    }
-                }
+            if let Some(existing_job_id) = active.get(profile)
+                && let Some(record) = self.job_store.load_job(existing_job_id)
+                && matches!(
+                    record.state,
+                    AwsJobState::Starting
+                        | AwsJobState::NeedsBrowser
+                        | AwsJobState::NeedsUserCode
+                        | AwsJobState::Pending
+                )
+            {
+                info!(
+                    profile,
+                    job_id = %existing_job_id,
+                    "Attaching to existing in-flight AWS login job"
+                );
+                return Ok(AwsLoginJobStatus::from(&record));
             }
         }
 
@@ -412,6 +411,7 @@ impl AwsManagerService {
         tokio::spawn(async move {
             let url_regex = Regex::new(r"https?://\S+").unwrap();
             let code_regex = Regex::new(r"\b([A-Z0-9]{4}-[A-Z0-9]{4})\b").unwrap();
+            let autofill_regex = Regex::new(r"https?://\S+\?user_code=[A-Z0-9-]+").unwrap();
 
             let mut stdout_buf = Vec::new();
             let mut reader = BufReader::new(stdout);
@@ -454,15 +454,12 @@ impl AwsManagerService {
                                     let mut changed = false;
 
                                     if auth_type_clone == "sso" {
-                                        let autofill_regex = Regex::new(r"https?://\S+\?user_code=[A-Z0-9-]+").unwrap();
-
-                                        if let Some(caps) = code_regex.captures(&text) {
-                                            if let Some(m) = caps.get(1) {
-                                                if current.user_code.as_deref() != Some(m.as_str()) {
-                                                    current.user_code = Some(m.as_str().to_string());
-                                                    changed = true;
-                                                }
-                                            }
+                                        if let Some(caps) = code_regex.captures(&text)
+                                            && let Some(m) = caps.get(1)
+                                            && current.user_code.as_deref() != Some(m.as_str())
+                                        {
+                                            current.user_code = Some(m.as_str().to_string());
+                                            changed = true;
                                         }
 
                                         if let Some(m) = autofill_regex.find(&text) {
@@ -470,11 +467,11 @@ impl AwsManagerService {
                                                 current.verification_uri = Some(m.as_str().to_string());
                                                 changed = true;
                                             }
-                                        } else if current.verification_uri.is_none() {
-                                            if let Some(m) = url_regex.find(&text) {
-                                                current.verification_uri = Some(m.as_str().to_string());
-                                                changed = true;
-                                            }
+                                        } else if current.verification_uri.is_none()
+                                            && let Some(m) = url_regex.find(&text)
+                                        {
+                                            current.verification_uri = Some(m.as_str().to_string());
+                                            changed = true;
                                         }
 
                                         if current.verification_uri.is_some() && current.state == AwsJobState::Starting {
@@ -483,11 +480,11 @@ impl AwsManagerService {
                                         }
                                     } else {
                                         // auth_type == "remote"
-                                        if current.sign_in_url.is_none() {
-                                            if let Some(m) = url_regex.find(&text) {
-                                                current.sign_in_url = Some(m.as_str().to_string());
-                                                changed = true;
-                                            }
+                                        if current.sign_in_url.is_none()
+                                            && let Some(m) = url_regex.find(&text)
+                                        {
+                                            current.sign_in_url = Some(m.as_str().to_string());
+                                            changed = true;
                                         }
                                         if current.sign_in_url.is_some() && current.state == AwsJobState::Starting {
                                             current.state = AwsJobState::NeedsUserCode;
@@ -544,33 +541,33 @@ impl AwsManagerService {
             }
 
             // Handle final process exit
-            if let Some(status) = child_exited {
-                if let Some(mut current) = store_sup.load_job(&job_id_sup) {
-                    if status.success() {
-                        info!(profile = %profile_clone, "AWS login process exited successfully");
-                        // Run test identity to verify
-                        let test_res = service_self.test_identity(&profile_clone).await;
-                        current.state = AwsJobState::Success;
-                        if let Ok(res) = test_res {
-                            current.identity = res.identity;
-                        }
-                    } else {
-                        let err_text = stderr_buf.lock().await.clone();
-                        warn!(
-                            profile = %profile_clone,
-                            code = ?status.code(),
-                            stderr = %err_text,
-                            "AWS login process exited with failure"
-                        );
-                        current.state = AwsJobState::Failed;
-                        current.error_message = Some(if err_text.trim().is_empty() {
-                            format!("Login failed with exit status {:?}", status.code())
-                        } else {
-                            err_text.trim().to_string()
-                        });
+            if let Some(status) = child_exited
+                && let Some(mut current) = store_sup.load_job(&job_id_sup)
+            {
+                if status.success() {
+                    info!(profile = %profile_clone, "AWS login process exited successfully");
+                    // Run test identity to verify
+                    let test_res = service_self.test_identity(&profile_clone).await;
+                    current.state = AwsJobState::Success;
+                    if let Ok(res) = test_res {
+                        current.identity = res.identity;
                     }
-                    let _ = store_sup.save_job(&current);
+                } else {
+                    let err_text = stderr_buf.lock().await.clone();
+                    warn!(
+                        profile = %profile_clone,
+                        code = ?status.code(),
+                        stderr = %err_text,
+                        "AWS login process exited with failure"
+                    );
+                    current.state = AwsJobState::Failed;
+                    current.error_message = Some(if err_text.trim().is_empty() {
+                        format!("Login failed with exit status {:?}", status.code())
+                    } else {
+                        err_text.trim().to_string()
+                    });
                 }
+                let _ = store_sup.save_job(&current);
             }
 
             // Cleanup active locks
@@ -639,10 +636,10 @@ impl AwsManagerService {
             .ok_or_else(|| SystemError::NotFound(format!("Login job '{job_id}' not found")))?;
 
         let mut handles = self.active_handles.lock().await;
-        if let Some(mut handle) = handles.remove(job_id) {
-            if let Some(cancel_tx) = handle.cancel_tx.take() {
-                let _ = cancel_tx.send(());
-            }
+        if let Some(mut handle) = handles.remove(job_id)
+            && let Some(cancel_tx) = handle.cancel_tx.take()
+        {
+            let _ = cancel_tx.send(());
         }
 
         // Release profile lock if held

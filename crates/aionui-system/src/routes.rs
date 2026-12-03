@@ -18,12 +18,27 @@ use aionui_common::ApiError;
 
 use crate::client_pref::ClientPrefService;
 use crate::diagnostics::FeedbackDiagnosticsService;
+use crate::error::SystemError;
 use crate::model_fetcher::ModelFetchService;
 use crate::protocol::ProtocolDetectionService;
 use crate::provider::ProviderService;
 use crate::runtime_prepare::RuntimePrepareService;
 use crate::settings::SettingsService;
 use crate::version::VersionCheckService;
+
+impl From<SystemError> for ApiError {
+    fn from(error: SystemError) -> Self {
+        match error {
+            SystemError::NotFound(reason) => ApiError::NotFound(reason),
+            SystemError::BadRequest(reason) => ApiError::BadRequest(reason),
+            SystemError::Conflict(reason) => ApiError::Conflict(reason),
+            SystemError::Internal(reason) => ApiError::Internal(reason),
+            SystemError::BadGateway(reason) => ApiError::BadGateway(reason),
+            SystemError::Timeout(reason) => ApiError::Timeout(reason),
+            SystemError::UnprocessableEntity(reason) => ApiError::UnprocessableEntity(reason),
+        }
+    }
+}
 
 /// Shared state for system route handlers.
 #[derive(Clone)]
@@ -321,4 +336,74 @@ async fn ensure_node_runtime(
         .ensure_node_runtime_for_user(&user.id, req.scope)
         .await?;
     Ok(Json(ApiResponse::ok(result)))
+}
+
+#[cfg(test)]
+mod error_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn system_error_mapping_preserves_boundary_contract() {
+        let reason = "sentinel-private-cause";
+        let cases = [
+            (
+                SystemError::NotFound(reason.into()),
+                ApiError::NotFound(reason.into()),
+                404,
+                "NOT_FOUND",
+                reason,
+            ),
+            (
+                SystemError::BadRequest(reason.into()),
+                ApiError::BadRequest(reason.into()),
+                400,
+                "BAD_REQUEST",
+                reason,
+            ),
+            (
+                SystemError::Conflict(reason.into()),
+                ApiError::Conflict(reason.into()),
+                409,
+                "CONFLICT",
+                reason,
+            ),
+            (
+                SystemError::Internal(reason.into()),
+                ApiError::Internal(reason.into()),
+                500,
+                "INTERNAL_ERROR",
+                "Internal server error.",
+            ),
+            (
+                SystemError::BadGateway(reason.into()),
+                ApiError::BadGateway(reason.into()),
+                502,
+                "BAD_GATEWAY",
+                "Upstream service unavailable.",
+            ),
+            (
+                SystemError::Timeout(reason.into()),
+                ApiError::Timeout(reason.into()),
+                504,
+                "GATEWAY_TIMEOUT",
+                "Request timed out.",
+            ),
+            (
+                SystemError::UnprocessableEntity(reason.into()),
+                ApiError::UnprocessableEntity(reason.into()),
+                422,
+                "UNPROCESSABLE_ENTITY",
+                reason,
+            ),
+        ];
+        for (domain, expected, status, code, public_message) in cases {
+            let mapped = ApiError::from(domain);
+            assert_eq!(std::mem::discriminant(&mapped), std::mem::discriminant(&expected));
+            assert_eq!(mapped.to_string(), expected.to_string());
+            assert_eq!(mapped.status_code().as_u16(), status);
+            assert_eq!(mapped.error_code(), code);
+            assert_eq!(mapped.public_message(), public_message);
+            assert_eq!(mapped.error_details(), None);
+        }
+    }
 }

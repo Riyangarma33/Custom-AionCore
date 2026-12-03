@@ -89,17 +89,17 @@ pub fn scan_workspace_specs(workspace_path: &Path) -> Result<Vec<WorkspaceSpecSu
                 continue;
             }
 
-            if let Some(summary) = inspect_spec_dir(&spec_dir, &slug, location_type) {
-                if !seen_ids.contains(&summary.id) {
-                    seen_ids.insert(summary.id.clone());
-                    summaries.push(summary);
-                }
+            if let Some(summary) = inspect_spec_dir(&spec_dir, &slug, location_type)
+                && !seen_ids.contains(&summary.id)
+            {
+                seen_ids.insert(summary.id.clone());
+                summaries.push(summary);
             }
         }
     }
 
     // Sort by updated_at descending
-    summaries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    summaries.sort_by_key(|summary| std::cmp::Reverse(summary.updated_at));
 
     Ok(summaries)
 }

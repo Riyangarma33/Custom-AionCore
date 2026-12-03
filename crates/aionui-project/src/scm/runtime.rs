@@ -402,7 +402,7 @@ impl ScmRuntime {
         let history = self
             .provider
             .history()
-            .ok_or_else(|| ScmError::CapabilityUnsupported {
+            .ok_or(ScmError::CapabilityUnsupported {
                 capability: "history_graph",
             })?;
         history.history(repo, branch, limit, offset).await
@@ -417,7 +417,7 @@ impl ScmRuntime {
         let history = self
             .provider
             .history()
-            .ok_or_else(|| ScmError::CapabilityUnsupported {
+            .ok_or(ScmError::CapabilityUnsupported {
                 capability: "history_graph",
             })?;
         let mut details = history.commit_details(repo, commit_id).await?;

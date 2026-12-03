@@ -92,17 +92,17 @@ impl SpecService {
         let (spec_dir, location_type) = find_spec_dir(workspace, spec_id)?;
         let file_path = spec_dir.join(filename);
 
-        if let Some(expected) = expected_mtime {
-            if file_path.exists() {
-                let disk_mtime = get_file_mtime(&file_path);
-                // Allow a small 50ms tolerance for filesystem timestamp resolution
-                if disk_mtime > expected + 50 {
-                    return Err(SpecError::ConcurrentModification {
-                        file: filename.to_string(),
-                        disk_mtime,
-                        expected_mtime: expected,
-                    });
-                }
+        if let Some(expected) = expected_mtime
+            && file_path.exists()
+        {
+            let disk_mtime = get_file_mtime(&file_path);
+            // Allow a small 50ms tolerance for filesystem timestamp resolution
+            if disk_mtime > expected + 50 {
+                return Err(SpecError::ConcurrentModification {
+                    file: filename.to_string(),
+                    disk_mtime,
+                    expected_mtime: expected,
+                });
             }
         }
 
@@ -404,14 +404,13 @@ fn read_spec_detail(
 
 fn touch_spec_json(spec_dir: &Path) -> Result<(), SpecError> {
     let spec_json_path = spec_dir.join("spec.json");
-    if spec_json_path.exists() {
-        if let Ok(text) = fs::read_to_string(&spec_json_path) {
-            if let Ok(mut meta) = serde_json::from_str::<RawSpecJson>(&text) {
-                meta.updated_at = Some(chrono::Utc::now().timestamp_millis());
-                if let Ok(updated_text) = serde_json::to_string_pretty(&meta) {
-                    let _ = fs::write(&spec_json_path, updated_text);
-                }
-            }
+    if spec_json_path.exists()
+        && let Ok(text) = fs::read_to_string(&spec_json_path)
+        && let Ok(mut meta) = serde_json::from_str::<RawSpecJson>(&text)
+    {
+        meta.updated_at = Some(chrono::Utc::now().timestamp_millis());
+        if let Ok(updated_text) = serde_json::to_string_pretty(&meta) {
+            let _ = fs::write(&spec_json_path, updated_text);
         }
     }
     Ok(())

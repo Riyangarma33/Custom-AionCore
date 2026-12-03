@@ -27,10 +27,10 @@ pub fn parse_tasks_document(content: &str) -> Vec<SpecWave> {
         // Check for wave headings: e.g. "### Wave 1: Foundation", "## Wave 2 - Core", "# Wave 3"
         if let Some((wave_num, wave_title)) = parse_wave_heading(trimmed) {
             // Flush existing task and wave
-            if let Some(task) = current_task.take() {
-                if let Some(w) = current_wave.as_mut() {
-                    w.tasks.push(task);
-                }
+            if let Some(task) = current_task.take()
+                && let Some(w) = current_wave.as_mut()
+            {
+                w.tasks.push(task);
             }
             if let Some(w) = current_wave.take() {
                 waves.push(w);
@@ -78,17 +78,18 @@ pub fn parse_tasks_document(content: &str) -> Vec<SpecWave> {
         }
 
         // Indented description or notes belonging to the current task
-        if let Some(task) = current_task.as_mut() {
-            if !trimmed.is_empty() && (line.starts_with("  ") || line.starts_with('\t')) {
-                let note = trimmed.to_string();
-                match &mut task.description {
-                    Some(desc) => {
-                        desc.push('\n');
-                        desc.push_str(&note);
-                    }
-                    None => {
-                        task.description = Some(note);
-                    }
+        if let Some(task) = current_task.as_mut()
+            && !trimmed.is_empty()
+            && (line.starts_with("  ") || line.starts_with('\t'))
+        {
+            let note = trimmed.to_string();
+            match &mut task.description {
+                Some(desc) => {
+                    desc.push('\n');
+                    desc.push_str(&note);
+                }
+                None => {
+                    task.description = Some(note);
                 }
             }
         }
@@ -216,7 +217,7 @@ fn parse_wave_heading(line: &str) -> Option<(usize, String)> {
 
     let remainder = heading_text[4..].trim();
     // remainder might be "1: Foundation", "1 - Setup", or just "1"
-    let mut parts = remainder.splitn(2, |c: char| c == ':' || c == '-' || c == '—');
+    let mut parts = remainder.splitn(2, [':', '-', '—']);
     let num_str = parts.next()?.trim();
     let wave_num: usize = num_str.parse().ok()?;
 
@@ -280,19 +281,19 @@ fn parse_task_body(
                 .trim()
                 .to_string();
         }
-    } else if let Some(start) = text.rfind("[Refs:") {
-        if let Some(end) = text[start..].find(']') {
-            let ref_str = &text[start + 6..start + end];
-            for r in ref_str.split(',') {
-                let trimmed = r.trim();
-                if !trimmed.is_empty() {
-                    refs.push(trimmed.to_string());
-                }
+    } else if let Some(start) = text.rfind("[Refs:")
+        && let Some(end) = text[start..].find(']')
+    {
+        let ref_str = &text[start + 6..start + end];
+        for r in ref_str.split(',') {
+            let trimmed = r.trim();
+            if !trimmed.is_empty() {
+                refs.push(trimmed.to_string());
             }
-            text = format!("{}{}", &text[..start], &text[start + end + 1..])
-                .trim()
-                .to_string();
         }
+        text = format!("{}{}", &text[..start], &text[start + end + 1..])
+            .trim()
+            .to_string();
     }
 
     // Try to extract hierarchical number prefix: "1.", "1.1", "1.1.", "1.2.3"

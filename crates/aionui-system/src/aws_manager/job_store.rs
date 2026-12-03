@@ -97,16 +97,15 @@ impl AwsJobStore {
 
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().is_some_and(|ext| ext == "json") {
-                if let Ok(content) = fs::read_to_string(&path) {
-                    if let Ok(record) = serde_json::from_str::<AwsLoginJobRecord>(&content) {
-                        results.push(record);
-                    }
-                }
+            if path.extension().is_some_and(|ext| ext == "json")
+                && let Ok(content) = fs::read_to_string(&path)
+                && let Ok(record) = serde_json::from_str::<AwsLoginJobRecord>(&content)
+            {
+                results.push(record);
             }
         }
 
-        results.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        results.sort_by_key(|record| std::cmp::Reverse(record.started_at));
         results
     }
 
@@ -172,6 +171,38 @@ impl AwsJobStore {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn test_load_all_jobs_sorts_newest_first_and_skips_invalid_entries() {
+        let dir = tempdir().unwrap();
+        let store = AwsJobStore::new(dir.path());
+        for (job_id, started_at) in [("oldest", i64::MIN), ("newest", i64::MAX), ("middle", 0)] {
+            store
+                .save_job(&AwsLoginJobRecord {
+                    job_id: job_id.to_string(),
+                    profile_name: "test-profile".to_string(),
+                    auth_type: "sso".to_string(),
+                    pid: None,
+                    state: AwsJobState::Failed,
+                    started_at,
+                    expires_at: 0,
+                    verification_uri: None,
+                    user_code: None,
+                    sign_in_url: None,
+                    error_message: None,
+                    identity: None,
+                })
+                .unwrap();
+        }
+        fs::write(store.storage_dir.join("invalid.json"), "not JSON").unwrap();
+        fs::write(store.storage_dir.join("wrong-schema.json"), "{}").unwrap();
+        fs::copy(store.job_path("newest"), store.storage_dir.join("ignored.tmp")).unwrap();
+        fs::create_dir(store.storage_dir.join("unreadable.json")).unwrap();
+
+        let jobs = store.load_all_jobs();
+        let ids: Vec<_> = jobs.iter().map(|job| job.job_id.as_str()).collect();
+        assert_eq!(ids, ["newest", "middle", "oldest"]);
+    }
 
     #[tokio::test]
     async fn test_save_and_load_job() {

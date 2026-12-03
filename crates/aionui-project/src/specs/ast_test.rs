@@ -49,6 +49,30 @@ mod tests {
     }
 
     #[test]
+    fn parses_all_wave_heading_delimiters() {
+        for delimiter in [':', '-', '—'] {
+            let markdown = format!("### Wave 2 {delimiter} Setup\n- [ ] 2. Task\n");
+            let waves = parse_tasks_document(&markdown);
+            assert_eq!(waves.len(), 1);
+            assert_eq!(waves[0].number, 2);
+            assert_eq!(waves[0].title, "Wave 2: Setup");
+            assert_eq!(waves[0].tasks.len(), 1);
+        }
+    }
+
+    #[test]
+    fn parses_bracket_refs_without_falling_through_malformed_parenthesized_refs() {
+        let markdown = "### Wave 1\n- [ ] 1. Task [Refs: REQ-1, , REQ-2]\n- [ ] 2. Task (Refs: unclosed [Refs: REQ-3]\n";
+        let waves = parse_tasks_document(markdown);
+        let tasks = &waves[0].tasks;
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].title, "Task");
+        assert_eq!(tasks[0].refs, ["REQ-1", "REQ-2"]);
+        assert_eq!(tasks[1].title, "Task (Refs: unclosed [Refs: REQ-3]");
+        assert!(tasks[1].refs.is_empty());
+    }
+
+    #[test]
     fn round_trip_preserves_byte_identical_formatting_unix() {
         let input = "### Wave 1: Foundation\n- [ ] 1. First task   \n  - Note line with trailing space   \n- [ ] 1.1. Subtask\n- [x] 2. Second task\n";
 

@@ -76,6 +76,10 @@ async fn test_test_identity_rejects_empty_profile() {
     );
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let json = body_json(resp).await;
+    assert_eq!(json["success"], false);
+    assert_eq!(json["code"], "BAD_REQUEST");
+    assert_eq!(json["error"], "Profile name cannot be empty");
 }
 
 #[tokio::test]
@@ -100,4 +104,8 @@ async fn test_sso_sessions_save_rejects_empty_name() {
     );
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let json = body_json(resp).await;
+    assert_eq!(json["success"], false);
+    assert_eq!(json["code"], "BAD_REQUEST");
+    assert_eq!(json["error"], "SSO session name cannot be empty");
 }

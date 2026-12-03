@@ -52,19 +52,19 @@ pub fn get_cached_context_window(base_url: &str, model_id: &str) -> Option<usize
     let now = Instant::now();
     let key = cache_key(base_url, model_id);
 
-    if let Some(entry) = CONTEXT_CACHE.get(&key) {
-        if entry.expires_at > now {
-            return Some(entry.context_window);
-        }
+    if let Some(entry) = CONTEXT_CACHE.get(&key)
+        && entry.expires_at > now
+    {
+        return Some(entry.context_window);
     }
 
     let stripped = strip_model_prefix(model_id);
     if stripped != model_id {
         let stripped_key = cache_key(base_url, stripped);
-        if let Some(entry) = CONTEXT_CACHE.get(&stripped_key) {
-            if entry.expires_at > now {
-                return Some(entry.context_window);
-            }
+        if let Some(entry) = CONTEXT_CACHE.get(&stripped_key)
+            && entry.expires_at > now
+        {
+            return Some(entry.context_window);
         }
     }
 
@@ -246,80 +246,81 @@ pub async fn resolve_dynamic_context_window(
     }
 
     // 2. Query remote provider endpoint if OpenAI-compatible
-    if platform != "bedrock" && platform != "vertex-ai" {
-        if let Some(endpoint_url) = normalize_models_endpoint(base_url) {
-            let first_key = api_key.lines().next().unwrap_or(api_key).trim();
-            let mut req = HTTP_CLIENT.get(&endpoint_url);
-            if !first_key.is_empty() {
-                if platform == "anthropic" || platform == "claude" {
-                    req = req
-                        .header("x-api-key", first_key)
-                        .header("anthropic-version", "2023-06-01");
-                } else {
-                    req = req.header("Authorization", format!("Bearer {first_key}"));
-                }
+    if platform != "bedrock"
+        && platform != "vertex-ai"
+        && let Some(endpoint_url) = normalize_models_endpoint(base_url)
+    {
+        let first_key = api_key.lines().next().unwrap_or(api_key).trim();
+        let mut req = HTTP_CLIENT.get(&endpoint_url);
+        if !first_key.is_empty() {
+            if platform == "anthropic" || platform == "claude" {
+                req = req
+                    .header("x-api-key", first_key)
+                    .header("anthropic-version", "2023-06-01");
+            } else {
+                req = req.header("Authorization", format!("Bearer {first_key}"));
             }
+        }
 
-            match req.send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    match resp.json::<RemoteModelsResponse>().await {
-                        Ok(body) => {
-                            let mut found_for_target = None;
-                            let target_stripped = strip_model_prefix(model_id);
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                match resp.json::<RemoteModelsResponse>().await {
+                    Ok(body) => {
+                        let mut found_for_target = None;
+                        let target_stripped = strip_model_prefix(model_id);
 
-                            for m in body.data {
-                                let window = m
-                                    .context_length
-                                    .or(m.context_window)
-                                    .or(m.max_context_tokens)
-                                    .or_else(|| m.capabilities.as_ref().and_then(|c| c.context_window));
+                        for m in body.data {
+                            let window = m
+                                .context_length
+                                .or(m.context_window)
+                                .or(m.max_context_tokens)
+                                .or_else(|| m.capabilities.as_ref().and_then(|c| c.context_window));
 
-                                if let Some(w) = window {
-                                    insert_cached_context_window(base_url, &m.id, w);
+                            if let Some(w) = window {
+                                insert_cached_context_window(base_url, &m.id, w);
 
-                                    let entry_stripped = strip_model_prefix(&m.id);
-                                    if m.id.eq_ignore_ascii_case(model_id)
-                                        || entry_stripped.eq_ignore_ascii_case(model_id)
-                                        || m.id.eq_ignore_ascii_case(target_stripped)
-                                        || entry_stripped.eq_ignore_ascii_case(target_stripped)
-                                    {
-                                        found_for_target = Some(w);
-                                    }
+                                let entry_stripped = strip_model_prefix(&m.id);
+                                if m.id.eq_ignore_ascii_case(model_id)
+                                    || entry_stripped.eq_ignore_ascii_case(model_id)
+                                    || m.id.eq_ignore_ascii_case(target_stripped)
+                                    || entry_stripped.eq_ignore_ascii_case(target_stripped)
+                                {
+                                    found_for_target = Some(w);
                                 }
                             }
-
-                            if let Some(w) = found_for_target {
-                                info!(
-                                    model = %model_id,
-                                    context_window = w,
-                                    "Resolved dynamic context window from provider API"
-                                );
-                                return Some(w);
-                            }
                         }
-                        Err(e) => {
-                            debug!(
-                                error = %e,
-                                endpoint = %endpoint_url,
-                                "Failed to parse provider /models response"
+
+                        if let Some(w) = found_for_target {
+                            info!(
+                                model = %model_id,
+                                context_window = w,
+                                "Resolved dynamic context window from provider API"
                             );
+                            return Some(w);
                         }
                     }
+                    Err(e) => {
+                        debug!(
+                            error = %e,
+                            endpoint = %endpoint_url,
+                            "Failed to parse provider /models response"
+                        );
+                    }
                 }
-                Ok(resp) => {
-                    debug!(
-                        status = %resp.status(),
-                        endpoint = %endpoint_url,
-                        "Provider /models endpoint returned non-success"
-                    );
-                }
-                Err(e) => {
-                    debug!(
-                        error = %e,
-                        endpoint = %endpoint_url,
-                        "Provider /models endpoint unreachable"
-                    );
-                }
+            }
+            Ok(resp) => {
+                debug!(
+                    status = %resp.status(),
+                    endpoint = %endpoint_url,
+                    "Provider /models endpoint returned non-success"
+                );
+            }
+            Err(e) => {
+                debug!(
+                    error = %e,
+                    endpoint = %endpoint_url,
+                    "Provider /models endpoint unreachable"
+                );
             }
         }
     }
@@ -416,6 +417,26 @@ mod tests {
             get_cached_context_window(base_url, "gemini-3.8-flash-high"),
             Some(1_048_576)
         );
+
+        let expired = Instant::now() - Duration::from_secs(1);
+        CONTEXT_CACHE.insert(
+            cache_key(base_url, model_id),
+            CacheEntry {
+                context_window: 123,
+                expires_at: expired,
+            },
+        );
+        // Expired exact matches must fall back to the valid stripped entry.
+        assert_eq!(get_cached_context_window(base_url, model_id), Some(1_048_576));
+        CONTEXT_CACHE.insert(
+            cache_key(base_url, "gemini-3.8-flash-high"),
+            CacheEntry {
+                context_window: 456,
+                expires_at: expired,
+            },
+        );
+        assert_eq!(get_cached_context_window(base_url, model_id), None);
+        assert_eq!(get_cached_context_window(base_url, "gemini-3.8-flash-high"), None);
 
         clear_context_cache();
         assert_eq!(get_cached_context_window(base_url, model_id), None);

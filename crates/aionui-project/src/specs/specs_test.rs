@@ -102,6 +102,29 @@ mod tests {
     }
 
     #[test]
+    fn scanner_preserves_root_precedence_and_sorts_newest_first() {
+        let temp = tempdir().unwrap();
+        let ws = temp.path();
+        for (root, slug, id, updated_at) in [
+            (".aion/specs", "primary", "shared", 20),
+            (".kiro/specs", "duplicate", "shared", 100),
+            (".kiro/specs", "newer", "newer", 30),
+            (".specs", "oldest", "oldest", 10),
+        ] {
+            let dir = ws.join(root).join(slug);
+            std::fs::create_dir_all(&dir).unwrap();
+            let metadata = serde_json::json!({ "id": id, "updated_at": updated_at });
+            std::fs::write(dir.join("spec.json"), metadata.to_string()).unwrap();
+        }
+
+        let summaries = scan_workspace_specs(ws).expect("scan succeeds");
+        let ids: Vec<_> = summaries.iter().map(|summary| summary.id.as_str()).collect();
+        assert_eq!(ids, ["newer", "shared", "oldest"]);
+        assert_eq!(summaries[1].location_type, SpecLocationType::Aion);
+        assert_eq!(summaries[1].updated_at, 20);
+    }
+
+    #[test]
     fn test_multi_tool_discovery_kiro_and_openspec() {
         let temp = tempdir().unwrap();
         let ws = temp.path();

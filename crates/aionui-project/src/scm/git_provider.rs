@@ -750,10 +750,10 @@ fn read_at(repo: &Repository, rel: &str, at: ContentRef) -> Result<Option<Vec<u8
             let full_path = workdir.join(path);
             if full_path.is_dir() {
                 // If it is a directory (such as a submodule), read its HEAD commit SHA.
-                if let Ok(sub_repo) = Repository::open(&full_path) {
-                    if let Ok(head) = sub_repo.head().and_then(|h| h.peel(git2::ObjectType::Commit)) {
-                        return Ok(Some(format!("Subproject commit {}\n", head.id()).into_bytes()));
-                    }
+                if let Ok(sub_repo) = Repository::open(&full_path)
+                    && let Ok(head) = sub_repo.head().and_then(|h| h.peel(git2::ObjectType::Commit))
+                {
+                    return Ok(Some(format!("Subproject commit {}\n", head.id()).into_bytes()));
                 }
                 return Ok(None);
             }
@@ -1570,10 +1570,8 @@ fn collect_history(
     let limit = limit.unwrap_or(50);
 
     let mut all_oids = Vec::new();
-    for oid_res in revwalk {
-        if let Ok(oid) = oid_res {
-            all_oids.push(oid);
-        }
+    for oid in revwalk.flatten() {
+        all_oids.push(oid);
     }
 
     let total = all_oids.len();
