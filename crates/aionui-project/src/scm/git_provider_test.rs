@@ -127,7 +127,8 @@ async fn discover_reports_identity_capabilities_and_head() {
     assert!(found.repo_id.starts_with("scm:"), "repo_id: {}", found.repo_id);
     assert!(found.capabilities.staging, "git has a staging area");
     assert!(found.capabilities.local_branches);
-    assert!(!found.capabilities.history_graph, "stage 2, not advertised yet");
+    assert!(found.capabilities.history_graph);
+    assert!(IScmProvider::history(&provider).is_some(), "advertised history has an accessor");
     assert!(!found.capabilities.remote_ops, "stage 2, not advertised yet");
     assert_eq!(found.state, ScmRepositoryState::Idle);
     assert!(!found.is_worktree, "a primary clone is not a worktree");
@@ -2670,6 +2671,9 @@ fn add_submodule_repo(parent: &Repository, name: &str, child_url: &str) -> Repos
     let sub_path = Path::new(name);
     let mut sub = parent.submodule(child_url, sub_path, true).expect("submodule add");
     let child_repo = sub.clone(None).expect("submodule clone");
+    let mut cfg = child_repo.config().expect("child config");
+    cfg.set_str("user.name", "scm test").expect("set child name");
+    cfg.set_str("user.email", "scm@test.local").expect("set child email");
     sub.add_to_index(true).expect("add to index");
     sub.add_finalize().expect("add finalize");
     child_repo
@@ -2780,26 +2784,21 @@ async fn surfaces_initialized_submodule_and_skips_uninitialized_and_corrupted() 
     // 1) Initialized submodule
     let _child_repo = add_submodule_repo(&parent_repo, "sub_ok", remote_dir.path().to_str().unwrap());
 
-    // 2) Uninitialized submodule: registered in .gitmodules but not cloned
-    parent_repo
-        .submodule(
-            "https://example.com/uninit.git",
-            Path::new("sub_uninit"),
-            true,
-        )
-        .expect("submodule uninit add");
-
-    // 3) Corrupted submodule: registered in .gitmodules, .git/modules present, but workdir missing/broken
-    parent_repo
-        .submodule(
-            "https://example.com/corrupt.git",
-            Path::new("sub_corrupt"),
-            true,
-        )
-        .expect("submodule corrupt add");
-    std::fs::create_dir_all(tmp.path().join(".git/modules/sub_corrupt")).expect("mkdir modules corrupt");
-
+    // Commit real gitlinks before making the two unhealthy checkout states.
+    for name in ["sub_uninit", "sub_corrupt"] {
+        add_submodule_repo(&parent_repo, name, remote_dir.path().to_str().unwrap());
+    }
     commit_all(&parent_repo, "add submodules");
+
+    // Uninitialized: registration and gitlink remain, but neither checkout nor metadata exists.
+    std::fs::remove_dir_all(tmp.path().join("sub_uninit")).expect("remove uninitialized checkout");
+    std::fs::remove_dir_all(parent_repo.path().join("modules/sub_uninit")).expect("remove uninitialized metadata");
+
+    // Corrupted: the checkout's .git pointer remains, but its metadata lacks HEAD.
+    std::fs::remove_file(parent_repo.path().join("modules/sub_corrupt/HEAD")).expect("corrupt metadata");
+    assert!(parent_repo.find_submodule("sub_ok").unwrap().open().is_ok());
+    assert!(parent_repo.find_submodule("sub_uninit").unwrap().open().is_err());
+    assert!(parent_repo.find_submodule("sub_corrupt").unwrap().open().is_err());
 
     let provider = GitScmProvider::new();
     let root = root_at("pe1", tmp.path(), "parent");
@@ -2829,7 +2828,10 @@ async fn surfaces_nested_submodules_at_all_three_levels() {
     commit_all(&level1_repo, "add nested submodule");
 
     // In parent: add level1 submodule
-    let _sub1_repo = add_submodule_repo(&parent_repo, "child", level1_remote.path().to_str().unwrap());
+    let sub1_repo = add_submodule_repo(&parent_repo, "child", level1_remote.path().to_str().unwrap());
+    sub1_repo.find_submodule("nested").expect("registered nested submodule")
+        .update(true, None).expect("initialize nested checkout");
+    assert!(sub1_repo.find_submodule("nested").unwrap().open().is_ok());
     commit_all(&parent_repo, "add child submodule");
 
     let provider = GitScmProvider::new();
@@ -2866,7 +2868,10 @@ async fn nested_submodule_file_diff_stage_and_discard() {
     let _sub2_repo = add_submodule_repo(&level1_repo, "nested", level2_remote.path().to_str().unwrap());
     commit_all(&level1_repo, "add nested submodule");
 
-    let _sub1_repo = add_submodule_repo(&parent_repo, "child", level1_remote.path().to_str().unwrap());
+    let sub1_repo = add_submodule_repo(&parent_repo, "child", level1_remote.path().to_str().unwrap());
+    sub1_repo.find_submodule("nested").expect("registered nested submodule")
+        .update(true, None).expect("initialize nested checkout");
+    assert!(sub1_repo.find_submodule("nested").unwrap().open().is_ok());
     commit_all(&parent_repo, "add child submodule");
 
     let provider = GitScmProvider::new();

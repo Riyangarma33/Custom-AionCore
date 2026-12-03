@@ -261,7 +261,21 @@ async fn slash_commands_no_active_task() {
 
     let req = get_with_token(&format!("/api/conversations/{conv_id}/slash-commands"), &token);
     let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    let commands = json["data"].as_array().expect("slash command list");
+    let names: Vec<_> = commands.iter().map(|command| command["command"].as_str().unwrap()).collect();
+    assert_eq!(names, ["spec new", "spec status", "spec run", "spec analyze"]);
+    assert!(commands.iter().all(|command| !command["description"].as_str().unwrap().is_empty()));
+}
+
+#[tokio::test]
+async fn slash_commands_missing_conversation() {
+    let (mut app, services) = build_app().await;
+    let (token, _) = setup_and_login(&mut app, &services, "user1", "pass123").await;
+    let resp = app.oneshot(get_with_token("/api/conversations/missing/slash-commands", &token)).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(body_json(resp).await["code"], "NOT_FOUND");
 }
 
 // ── Confirmation routes (no active task → graceful defaults) ─────

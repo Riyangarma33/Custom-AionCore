@@ -80,6 +80,12 @@ async fn test_conversation_creation_discovers_workspace_skills_without_auto_enab
     .unwrap();
 
     let db = init_database_memory().await.unwrap();
+    sqlx::query("INSERT INTO users (id, username, password_hash, created_at, updated_at) VALUES (?, ?, '', 0, 0)")
+        .bind("user_test")
+        .bind("user_test")
+        .execute(db.pool())
+        .await
+        .unwrap();
     let repo = Arc::new(SqliteConversationRepository::new(db.pool().clone()));
     let skill_repo = Arc::new(SqliteSkillRepository::new(db.pool().clone()));
     let paths = make_paths(tmp.path());
@@ -99,6 +105,7 @@ async fn test_conversation_creation_discovers_workspace_skills_without_auto_enab
         agent_metadata_repo,
         acp_session_repo,
     );
+    svc.with_mcp_server_repo(Arc::new(aionui_db::SqliteMcpServerRepository::new(db.pool().clone())));
 
     // 1. Create conversation with workspace containing ops-aws
     let req: CreateConversationRequest = serde_json::from_value(json!({
@@ -112,6 +119,12 @@ async fn test_conversation_creation_discovers_workspace_skills_without_auto_enab
     .unwrap();
 
     let created = svc.create("user_test", req).await.unwrap();
+
+    // An existing conversation must remain hidden from another user.
+    assert!(matches!(
+        svc.get_slash_commands("system_default_user", &created.id).await,
+        Err(aionui_conversation::ConversationError::NotFound { .. })
+    ));
 
     // Invariant: extra.skills remains empty of workspace skills!
     let skills = created.extra["skills"].as_array().expect("skills array");

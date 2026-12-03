@@ -588,7 +588,7 @@ mod tests {
             return;
         }
         let (result, report) = login_shell_path();
-        assert!(result.is_some(), "login shell probe should return Some");
+        assert!(result.is_some(), "login shell probe should return Some: {report:?}");
         let path = result.unwrap();
         assert!(!path.is_empty(), "login shell PATH should not be empty");
         assert_eq!(report.status, ShellProbeStatus::Ok);
@@ -732,7 +732,23 @@ mod tests {
             return true;
         }
 
+        use std::os::unix::process::CommandExt;
+
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        // A nextest test can inherit a controlling terminal while running in a
+        // background process group. Interactive sh then loops on SIGTTIN when
+        // the runner ignores that signal. Model the headless probe environment
+        // by detaching this test-only child from the controlling terminal.
+        // SAFETY: setsid is async-signal-safe; the callback only checks its
+        // return value and propagates errno on failure.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         command
             .arg("--exact")
             .arg(test_name)

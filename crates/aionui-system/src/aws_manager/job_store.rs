@@ -178,14 +178,15 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = AwsJobStore::new(dir.path());
 
+        let now = chrono::Utc::now().timestamp();
         let record = AwsLoginJobRecord {
             job_id: "test-job-123".to_string(),
             profile_name: "dev-profile".to_string(),
             auth_type: "sso".to_string(),
-            pid: Some(12345),
+            pid: None,
             state: AwsJobState::NeedsBrowser,
-            started_at: 1000,
-            expires_at: 1600,
+            started_at: now,
+            expires_at: now + 600,
             verification_uri: Some("https://device.sso.aws/".to_string()),
             user_code: Some("ABCD-1234".to_string()),
             sign_in_url: None,
@@ -206,5 +207,39 @@ mod tests {
 
         let after = store.load_job("test-job-123").unwrap();
         assert_eq!(after.state, AwsJobState::Failed);
+        assert_eq!(after.pid, None);
+        assert_eq!(
+            after.error_message.as_deref(),
+            Some("Service was restarted while login was in progress.")
+        );
+        assert_eq!(store.reconcile_startup_jobs().await, 0, "reconciliation is idempotent");
+    }
+
+    #[tokio::test]
+    async fn test_reconciliation_prunes_old_jobs_before_reconciling() {
+        let dir = tempdir().unwrap();
+        let store = AwsJobStore::new(dir.path());
+        let started_at = chrono::Utc::now().timestamp() - 2 * 86400;
+        for (job_id, state) in [("old-pending", AwsJobState::Pending), ("old-failed", AwsJobState::Failed)] {
+            store.save_job(&AwsLoginJobRecord {
+                job_id: job_id.to_string(),
+                profile_name: "dev-profile".to_string(),
+                auth_type: "sso".to_string(),
+                pid: None,
+                state,
+                started_at,
+                expires_at: started_at + 600,
+                verification_uri: None,
+                user_code: None,
+                sign_in_url: None,
+                error_message: None,
+                identity: None,
+            }).unwrap();
+        }
+
+        assert_eq!(store.reconcile_startup_jobs().await, 0);
+        assert!(store.load_job("old-pending").is_none());
+        assert!(store.load_job("old-failed").is_none());
+        assert!(store.load_all_jobs().is_empty());
     }
 }

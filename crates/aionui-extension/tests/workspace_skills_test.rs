@@ -1,9 +1,12 @@
 //! Unit and integration tests for Phase 3.9 Workspace Skills Discovery.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use aionui_db::{ISkillRepository, SqliteSkillRepository, UpsertSkillParams, init_database_memory};
+use aionui_db::{
+    ISkillRepository, IUserRepository, SqliteSkillRepository, SqliteUserRepository, UpsertSkillParams,
+    init_database_memory,
+};
 use aionui_extension::skill_service::{
     SkillPaths, materialize_skills_for_agent_with_repo_for_user, scan_workspace_skills,
     scan_workspace_skills_bounded,
@@ -274,11 +277,15 @@ async fn test_workspace_skill_resolution_precedence_and_shadowing() {
 
     // 2. User DB skill: "ops-aws"
     let db = init_database_memory().await.unwrap();
+    let user = SqliteUserRepository::new(db.pool().clone())
+        .create_user("test-user", "test-password-hash")
+        .await
+        .unwrap();
     let repo = SqliteSkillRepository::new(db.pool().clone());
     let user_skill_dir = tmp.path().join("user-skills").join("ops-aws");
     write_skill_file(&user_skill_dir, Some("ops-aws"), "User AWS ops", "user-body");
     repo.upsert_for_user(
-        "test-user",
+        &user.id,
         UpsertSkillParams {
             name: "ops-aws",
             description: Some("User AWS ops"),
@@ -304,7 +311,7 @@ async fn test_workspace_skill_resolution_precedence_and_shadowing() {
     let resolved = materialize_skills_for_agent_with_repo_for_user(
         &paths,
         &repo,
-        "test-user",
+        &user.id,
         "conv-1",
         &["ops-aws".to_string()],
         Some(&ws),
@@ -320,7 +327,7 @@ async fn test_workspace_skill_resolution_precedence_and_shadowing() {
     let resolved_no_ws = materialize_skills_for_agent_with_repo_for_user(
         &paths,
         &repo,
-        "test-user",
+        &user.id,
         "conv-1",
         &["ops-aws".to_string()],
         None,
