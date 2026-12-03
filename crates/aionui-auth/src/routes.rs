@@ -834,7 +834,7 @@ async fn refresh_handler(
     let (raw_token, from_cookie) = match extract_cookie_value(&headers, REFRESH_COOKIE_NAME) {
         Some(cookie_token) => (cookie_token, true),
         None => {
-            let Json(req) = body.map_err(ApiError::from)?;
+            let Json(req) = body.map_err(refresh_body_rejection_to_api_error)?;
             (req.token, false)
         }
     };
@@ -862,6 +862,23 @@ async fn refresh_handler(
         }),
     )
         .into_response())
+}
+
+/// Maps the body rejection on the cookie-less path of [`refresh_handler`].
+///
+/// With no refresh cookie present, the body is only the legacy credential
+/// carrier. A browser silent refresh whose session is gone posts neither
+/// cookie nor body; axum's `Json` extractor reports the absent/foreign
+/// `Content-Type` as a media-type rejection (415), but the client state is
+/// simply "no refresh credentials". Answer 401 with the exact envelope an
+/// invalid token gets, so a framing failure is indistinguishable from a dead
+/// token. Syntactically invalid or oversized JSON bodies keep their boundary
+/// mappings (400 / 413): they prove the client did attempt to send credentials.
+fn refresh_body_rejection_to_api_error(rejection: JsonRejection) -> ApiError {
+    match rejection {
+        JsonRejection::MissingJsonContentType(_) => ApiError::Unauthorized("Invalid or expired token".into()),
+        other => ApiError::from(other),
+    }
 }
 
 /// Verify a refresh request and mint a fresh access + refresh token pair.

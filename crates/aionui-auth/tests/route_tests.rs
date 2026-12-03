@@ -704,6 +704,46 @@ async fn t9_3_refresh_missing_token() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
+/// The exact shape the WebUI silent-refresh sends when no refresh cookie
+/// survives (fresh anonymous bootstrap / fully dead session): POST with no
+/// `Cookie`, no body, and no `Content-Type`. axum's `Json` extractor would
+/// reject that as a 415 media-type error; the honest contract is 401 —
+/// missing refresh credentials, same envelope as a dead token.
+#[tokio::test]
+async fn t9_4_refresh_without_cookie_or_body_returns_401() {
+    let (app, _ctx) = test_app().await;
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/auth/refresh")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let json = body_json(resp).await;
+    assert_eq!(json["code"], "UNAUTHORIZED");
+}
+
+/// Same credential-less condition arriving with a non-JSON `Content-Type`
+/// (e.g. a legacy probe posting text): still 401, never 415.
+#[tokio::test]
+async fn t9_5_refresh_without_cookie_non_json_body_returns_401() {
+    let (app, _ctx) = test_app().await;
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/auth/refresh")
+        .header("content-type", "text/plain")
+        .body(Body::from("not-json"))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let json = body_json(resp).await;
+    assert_eq!(json["code"], "UNAUTHORIZED");
+}
+
 #[tokio::test]
 async fn refresh_rejects_local_user_token_in_aionpro_mode() {
     let (app, ctx) = test_app_with_options_and_hook(false, Some("bootstrap-secret"), true, None).await;
