@@ -6,6 +6,7 @@ pub mod aionrs;
 mod antigravity;
 mod context;
 pub(crate) mod provider_model_context;
+pub mod suggestion_completion;
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -340,6 +340,7 @@ pub struct ConversationService {
     /// conversation create/read behaves exactly as before.
     project_service: Arc<RwLock<Option<Arc<ProjectService>>>>,
     runtime_state: Arc<ConversationRuntimeStateService>,
+    suggestion_encryption_key: Option<[u8; 32]>,
     runtime_helper_bin: Option<String>,
     runtime_base_url: Option<String>,
     runtime_token_service: Option<Arc<RuntimeTokenService>>,
@@ -425,6 +426,7 @@ impl ConversationService {
             agent_availability_feedback: Arc::new(RwLock::new(None)),
             project_service: Arc::new(RwLock::new(None)),
             runtime_state: Arc::new(ConversationRuntimeStateService::default()),
+            suggestion_encryption_key: None,
             runtime_helper_bin: None,
             runtime_base_url: None,
             runtime_token_service: None,
@@ -440,6 +442,235 @@ impl ConversationService {
     pub fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
         self.data_dir = Some(data_dir);
         self
+    }
+
+    pub fn with_suggestion_encryption_key(mut self, key: [u8; 32]) -> Self {
+        self.suggestion_encryption_key = Some(key);
+        self
+    }
+
+    /// Generate once at a successful live turn boundary, never from a read/reopen.
+    pub(crate) async fn generate_completed_turn_suggestions(&self, user_id: &str, conversation_id: &str) {
+        let Ok(current) = self.read_suggestions(user_id, conversation_id).await else {
+            return;
+        };
+        if !current.eligible
+            || current.refreshing
+            || current.retry
+            || current.outcome != aionui_api_types::SuggestionOutcome::Unsupported
+        {
+            return;
+        }
+        // Claim the captured source directly: re-reading before the claim could
+        // let two completion callbacks claim successive versions of one source.
+        let Ok((flight, running)) = crate::suggestions::begin(user_id, conversation_id, &current) else {
+            return;
+        };
+        let _ = self
+            .complete_suggestion_request(user_id, conversation_id, flight, running)
+            .await;
+    }
+
+    /// Bounded, tool-free completion shared by live completion and explicit refresh.
+    pub async fn refresh_suggestions(
+        &self,
+        user_id: &str,
+        conversation_id: &str,
+        req: aionui_api_types::RefreshConversationSuggestionsRequest,
+    ) -> Result<aionui_api_types::ConversationSuggestionResponse, ConversationError> {
+        let current = self.read_suggestions(user_id, conversation_id).await?;
+        if !current.eligible
+            || current.epoch != req.epoch
+            || current.generation != req.generation
+            || current.source_message_id.as_deref() != Some(&req.source_message_id)
+            || current.source_revision.as_deref() != Some(&req.source_revision)
+        {
+            return Err(ConversationError::Busy {
+                reason: "SUGGESTIONS_STALE".into(),
+            });
+        }
+        let (flight, running) = crate::suggestions::begin(user_id, conversation_id, &current)?;
+        self.complete_suggestion_request(user_id, conversation_id, flight, running)
+            .await
+    }
+
+    async fn complete_suggestion_request(
+        &self,
+        user_id: &str,
+        conversation_id: &str,
+        _flight: crate::suggestions::Flight,
+        running: aionui_api_types::ConversationSuggestionResponse,
+    ) -> Result<aionui_api_types::ConversationSuggestionResponse, ConversationError> {
+        self.broadcast_suggestions(user_id, &running)?;
+        let result = async {
+            let conversation = self
+                .conversation_repo
+                .get(user_id, conversation_id)
+                .await
+                .map_err(|_| "conversation unavailable")?
+                .ok_or("conversation unavailable")?;
+            let model = crate::task_options::provider_model_from_conversation_row(&conversation);
+            if model.provider_id.is_empty() || model.model.is_empty() {
+                return Err("configured HTTP model unavailable");
+            }
+            let repo = self
+                .provider_repo
+                .read()
+                .ok()
+                .and_then(|repo| repo.clone())
+                .ok_or("provider unavailable")?;
+            let key = self
+                .suggestion_encryption_key
+                .as_ref()
+                .ok_or("credentials unavailable")?;
+            let page = self
+                .conversation_repo
+                .list_messages_page(
+                    user_id,
+                    conversation_id,
+                    &MessagePageParams {
+                        limit: 32,
+                        direction: MessagePageDirection::InitialLatest,
+                    },
+                )
+                .await
+                .map_err(|_| "context unavailable")?;
+            let context = crate::suggestions::build_context(&page.items);
+            let authorized = self
+                .read_suggestions(user_id, conversation_id)
+                .await
+                .map_err(|_| "source unavailable")?;
+            if !authorized.eligible || authorized.generation != running.generation {
+                return Err("source changed before invocation");
+            }
+            aionui_ai_agent::factory::suggestion_completion::complete(repo, key, user_id, &model, &context)
+                .await
+                .and_then(crate::suggestions::validate_choices)
+        }
+        .await;
+        if let Err(reason) = result.as_ref() {
+            warn!(
+                conversation_id,
+                reason, "Suggestion refresh failed; retaining previous choices"
+            );
+        }
+        // Reauthorize and re-read the latest source before publication and delivery.
+        let latest = self.read_suggestions(user_id, conversation_id).await?;
+        if !latest.eligible || latest.generation != running.generation {
+            return Err(ConversationError::Busy {
+                reason: "SUGGESTIONS_STALE".into(),
+            });
+        }
+        let value =
+            crate::suggestions::publish(user_id, conversation_id, running.generation, result).ok_or_else(|| {
+                ConversationError::Busy {
+                    reason: "SUGGESTIONS_STALE".into(),
+                }
+            })?;
+        self.broadcast_suggestions(user_id, &value)?;
+        Ok(value)
+    }
+
+    fn broadcast_suggestions(
+        &self,
+        user_id: &str,
+        value: &aionui_api_types::ConversationSuggestionResponse,
+    ) -> Result<(), ConversationError> {
+        let mut payload =
+            serde_json::to_value(value).map_err(|_| ConversationError::internal("Suggestion serialization failed"))?;
+        payload["user_id"] = serde_json::Value::String(user_id.to_owned());
+        self.broadcaster
+            .broadcast(WebSocketMessage::new("conversation.suggestion", payload));
+        Ok(())
+    }
+
+    /// Read disposable suggestions without invoking a model or writing storage.
+    pub async fn read_suggestions(
+        &self,
+        user_id: &str,
+        conversation_id: &str,
+    ) -> Result<aionui_api_types::ConversationSuggestionResponse, ConversationError> {
+        let conversation = self
+            .conversation_repo
+            .get(user_id, conversation_id)
+            .await?
+            .ok_or_else(|| ConversationError::NotFound {
+                id: conversation_id.to_owned(),
+            })?;
+        let active = self.runtime_state.lifecycle_for(conversation_id)
+            == crate::runtime_state::RuntimeLifecycleState::Active
+            && self.runtime_state.active_turn_id_for(conversation_id).is_none()
+            && conversation.status.as_deref() != Some("running")
+            && team_id_from_extra(&conversation.extra).is_none();
+        if !active {
+            crate::suggestions::invalidate(user_id, conversation_id);
+            return Ok(crate::suggestions::read(user_id, conversation_id, None));
+        }
+        let page = self
+            .conversation_repo
+            .list_messages_page(
+                user_id,
+                conversation_id,
+                &MessagePageParams {
+                    limit: 32,
+                    direction: MessagePageDirection::InitialLatest,
+                },
+            )
+            .await?;
+        // Successful informational tips can arrive after final text (for example
+        // cache diagnostics). They are not a new conversational boundary. Never
+        // skip user, tool, thinking, warning/error, hidden, or unfinished rows.
+        let source = page
+            .items
+            .iter()
+            .rev()
+            .find(|message| {
+                !(message.r#type == "tips"
+                    && !message.hidden
+                    && message.position.as_deref() == Some("left")
+                    && message.status.as_deref() == Some("finish")
+                    && serde_json::from_str::<serde_json::Value>(&message.content)
+                        .ok()
+                        .is_some_and(|value| value["type"] == "success"))
+            })
+            .filter(|message| {
+                !message.hidden
+                    && message.r#type == "text"
+                    && message.position.as_deref() == Some("left")
+                    && message.status.as_deref() == Some("finish")
+                    && serde_json::from_str::<serde_json::Value>(&message.content)
+                        .ok()
+                        .and_then(|value| {
+                            value
+                                .get("content")
+                                .and_then(|text| text.as_str())
+                                .map(|text| !text.trim().is_empty())
+                        })
+                        .unwrap_or(false)
+            });
+        let revision = source.map(|message| {
+            // Include content in the revision so in-place persistence updates cannot
+            // retain a suggestion for an earlier version of the same message.
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            message.content.hash(&mut hasher);
+            format!("{}:{:x}", message.created_at, hasher.finish())
+        });
+        // The repository read yielded: a turn/cancel/delete may have started
+        // while it was outstanding. Do not expose the previously eligible source.
+        if self.runtime_state.lifecycle_for(conversation_id) != crate::runtime_state::RuntimeLifecycleState::Active
+            || self.runtime_state.active_turn_id_for(conversation_id).is_some()
+        {
+            crate::suggestions::invalidate(user_id, conversation_id);
+            return Ok(crate::suggestions::read(user_id, conversation_id, None));
+        }
+        Ok(crate::suggestions::read(
+            user_id,
+            conversation_id,
+            source
+                .zip(revision.as_deref())
+                .map(|(message, revision)| (message.id.as_str(), revision)),
+        ))
     }
 
     pub fn aionrs_sessions_directory(&self) -> PathBuf {
@@ -2618,6 +2849,7 @@ impl ConversationService {
             .await?
             .ok_or_else(|| ConversationError::NotFound { id: id.to_owned() })?;
 
+        crate::suggestions::invalidate(user_id, id);
         let source: Option<ConversationSource> = existing
             .source
             .as_deref()
@@ -3071,6 +3303,7 @@ impl ConversationService {
                 reason: "REVERT_UNSUPPORTED: this agent does not support session rewind".into(),
             })?;
 
+        crate::suggestions::invalidate(user_id, id);
         // Revert point: must be a message of the conversation. Cursor is (created_at, id).
         let revert_point = match self.conversation_repo.get_message(user_id, id, &req.message_id).await? {
             Some(row) => row,
@@ -4012,6 +4245,7 @@ impl ConversationService {
                 reason: "Message content must not be empty".into(),
             });
         }
+        crate::suggestions::invalidate(user_id, conversation_id);
         let send_started_at = now_ms();
 
         // Verify conversation exists and belongs to user

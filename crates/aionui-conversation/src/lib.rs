@@ -26,6 +26,7 @@ mod startup_recovery;
 pub mod state;
 mod stream_persistence;
 pub mod stream_relay;
+mod suggestions;
 pub mod task_options;
 mod turn_continuation_policy;
 mod turn_orchestrator;

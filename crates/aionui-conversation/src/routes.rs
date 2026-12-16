@@ -129,6 +129,8 @@ pub fn conversation_routes(state: ConversationRouterState) -> Router {
         // "latest" would be captured as a message id and 404.
         .route("/api/conversations/{id}/messages/latest", get(latest_msg))
         .route("/api/conversations/{id}/messages/{messageId}", get(get_msg))
+        .route("/api/conversations/{id}/suggestions", get(read_suggestions))
+        .route("/api/conversations/{id}/suggestions/refresh", post(refresh_suggestions))
         .route("/api/conversations/{id}/artifacts", get(list_artifacts))
         .route("/api/conversations/{id}/artifacts/{artifactId}", patch(update_artifact))
         .route("/api/conversations/{id}/cancel", post(cancel))
@@ -155,6 +157,34 @@ pub fn conversation_routes(state: ConversationRouterState) -> Router {
 }
 
 // ── Handlers ───────────────────────────────────────────────────────
+
+async fn refresh_suggestions(
+    State(state): State<ConversationRouterState>,
+    Extension(user): Extension<CurrentUser>,
+    Path(id): Path<String>,
+    body: Result<Json<aionui_api_types::RefreshConversationSuggestionsRequest>, JsonRejection>,
+) -> Result<Json<ApiResponse<aionui_api_types::ConversationSuggestionResponse>>, ApiError> {
+    let Json(req) = body.map_err(ApiError::from)?;
+    let value = state
+        .service
+        .refresh_suggestions(&user.id, &id, req)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResponse::ok(value)))
+}
+
+async fn read_suggestions(
+    State(state): State<ConversationRouterState>,
+    Extension(user): Extension<CurrentUser>,
+    Path(id): Path<String>,
+) -> Result<Json<ApiResponse<aionui_api_types::ConversationSuggestionResponse>>, ApiError> {
+    let value = state
+        .service
+        .read_suggestions(&user.id, &id)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResponse::ok(value)))
+}
 
 async fn create(
     State(state): State<ConversationRouterState>,

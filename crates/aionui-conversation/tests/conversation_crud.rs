@@ -69,6 +69,117 @@ impl IWorkerTaskManager for NoopTaskManager {
     }
 }
 
+/// A held agent turn: send succeeds and is observable, but no terminal event
+/// arrives until the test explicitly cancels it. This is not a CLI emulator.
+struct HeldSendAgent {
+    id: String,
+    events: tokio::sync::broadcast::Sender<aionui_ai_agent::protocol::events::AgentStreamEvent>,
+    sent: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl aionui_ai_agent::agent_task::IAgentTask for HeldSendAgent {
+    fn agent_type(&self) -> AgentType {
+        AgentType::Acp
+    }
+    fn conversation_id(&self) -> &str {
+        &self.id
+    }
+    fn workspace(&self) -> &str {
+        "/tmp"
+    }
+    fn status(&self) -> Option<ConversationStatus> {
+        Some(ConversationStatus::Finished)
+    }
+    fn last_activity_at(&self) -> TimestampMs {
+        aionui_common::now_ms()
+    }
+    fn subscribe(&self) -> tokio::sync::broadcast::Receiver<aionui_ai_agent::protocol::events::AgentStreamEvent> {
+        self.events.subscribe()
+    }
+    async fn send_message(
+        &self,
+        _: aionui_ai_agent::types::SendMessageData,
+    ) -> Result<(), aionui_ai_agent::protocol::send_error::AgentSendError> {
+        self.sent.notify_one();
+        Ok(())
+    }
+    async fn cancel(&self) -> Result<(), AgentError> {
+        Ok(())
+    }
+    fn kill(&self, _: Option<AgentKillReason>) -> Result<(), AgentError> {
+        Ok(())
+    }
+}
+impl aionui_ai_agent::agent_task::IMockAgent for HeldSendAgent {}
+
+struct HeldSendManager(aionui_ai_agent::AgentInstance);
+
+#[async_trait::async_trait]
+impl IWorkerTaskManager for HeldSendManager {
+    fn get_task(&self, _: &str) -> Option<aionui_ai_agent::AgentInstance> {
+        Some(self.0.clone())
+    }
+    async fn get_or_build_task(
+        &self,
+        _: &str,
+        _: aionui_ai_agent::types::BuildTaskOptions,
+    ) -> Result<aionui_ai_agent::AgentInstance, AgentError> {
+        Ok(self.0.clone())
+    }
+    fn kill(&self, _: &str, _: Option<AgentKillReason>) -> Result<(), AgentError> {
+        Ok(())
+    }
+    fn kill_and_wait(
+        &self,
+        _: &str,
+        _: Option<AgentKillReason>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(std::future::ready(()))
+    }
+    async fn clear(&self) {}
+    fn active_count(&self) -> usize {
+        1
+    }
+    fn collect_idle(&self, _: TimestampMs) -> Vec<String> {
+        vec![]
+    }
+}
+
+/// Suggestion-only tests must never enter agent construction or execution.
+struct SuggestionExecutionTrap;
+
+#[async_trait::async_trait]
+impl IWorkerTaskManager for SuggestionExecutionTrap {
+    fn get_task(&self, _: &str) -> Option<aionui_ai_agent::AgentInstance> {
+        None
+    }
+    async fn get_or_build_task(
+        &self,
+        _: &str,
+        _: aionui_ai_agent::types::BuildTaskOptions,
+    ) -> Result<aionui_ai_agent::AgentInstance, AgentError> {
+        panic!("suggestions must not build or execute an ACP agent")
+    }
+    fn kill(&self, _: &str, _: Option<AgentKillReason>) -> Result<(), AgentError> {
+        Ok(())
+    }
+    fn kill_and_wait(
+        &self,
+        _: &str,
+        _: Option<AgentKillReason>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(std::future::ready(()))
+    }
+    async fn clear(&self) {}
+    fn active_count(&self) -> usize {
+        0
+    }
+    fn collect_idle(&self, _: TimestampMs) -> Vec<String> {
+        vec![]
+    }
+}
+
 struct EmptySkillResolver;
 
 #[async_trait::async_trait]
@@ -118,6 +229,620 @@ fn make_create_req() -> CreateConversationRequest {
         "extra": { "workspace": workspace }
     }))
     .unwrap()
+}
+
+#[tokio::test]
+async fn suggestions_refresh_route_requires_valid_csrf_and_returns_typed_stale_conflict() {
+    use axum::{
+        Extension,
+        body::Body,
+        http::{Request, StatusCode},
+        middleware,
+    };
+    use tower::ServiceExt;
+    let (svc, _, task_manager) = setup().await;
+    let conversation = svc.create(USER_ID, make_create_req()).await.unwrap();
+    let app = aionui_conversation::conversation_routes(aionui_conversation::ConversationRouterState {
+        service: svc,
+        task_manager,
+        active_leases: Arc::new(aionui_ai_agent::ActiveLeaseRegistry::new()),
+    })
+    .layer(Extension(aionui_auth::CurrentUser::local_default()))
+    .layer(middleware::from_fn_with_state(
+        Arc::new(aionui_auth::CookieConfig {
+            secure: false,
+            same_site: "Lax",
+        }),
+        aionui_auth::csrf_middleware,
+    ));
+    let uri = format!("/api/conversations/{}/suggestions/refresh", conversation.id);
+    let body = json!({"epoch":"old","source_message_id":"m","source_revision":"r","generation":1}).to_string();
+    let no_csrf = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(&uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
+    let stale = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .header("cookie", "aionui-csrf-token=valid")
+                .header("x-csrf-token", "valid")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let bytes = axum::body::to_bytes(stale.into_body(), 4096).await.unwrap();
+    assert!(String::from_utf8(bytes.to_vec()).unwrap().contains("SUGGESTIONS_STALE"));
+}
+
+#[tokio::test]
+async fn suggestions_skip_finished_success_tips_but_not_error_or_new_user_boundaries() {
+    use aionui_db::IConversationRepository;
+    for boundary in [
+        "success",
+        "error",
+        "warning",
+        "user",
+        "tool",
+        "hidden-success",
+        "streaming-success",
+    ] {
+        let db = init_database_memory().await.unwrap();
+        let repo = Arc::new(SqliteConversationRepository::new(db.pool().clone()));
+        let svc = ConversationService::new(
+            std::env::temp_dir(),
+            Arc::new(TestBroadcaster::new()),
+            Arc::new(EmptySkillResolver),
+            Arc::new(SuggestionExecutionTrap),
+            repo.clone(),
+            Arc::new(aionui_db::SqliteAgentMetadataRepository::new(db.pool().clone())),
+            Arc::new(aionui_db::SqliteAcpSessionRepository::new(db.pool().clone())),
+        );
+        let conv = svc.create(USER_ID, make_create_req()).await.unwrap();
+        let answer = aionui_db::models::MessageRow {
+            id: "answer-before-tip".into(),
+            conversation_id: conv.id.clone(),
+            msg_id: None,
+            r#type: "text".into(),
+            content: json!({"content":"Useful finished answer"}).to_string(),
+            position: Some("left".into()),
+            status: Some("finish".into()),
+            hidden: false,
+            created_at: 1,
+            backend_turn_id: Some("turn-original".into()),
+        };
+        repo.insert_message(USER_ID, &answer).await.unwrap();
+        let before = svc.read_suggestions(USER_ID, &conv.id).await.unwrap();
+        let tip = aionui_db::models::MessageRow {
+            id: "trailing-boundary".into(), conversation_id: conv.id.clone(), msg_id: None,
+            r#type: if boundary == "user" { "text" } else if boundary == "tool" { "tool_call" } else { "tips" }.into(),
+            content: json!({"content":"Cache full miss: TtlExpiry", "type": if boundary == "error" || boundary == "warning" { boundary } else { "success" }}).to_string(),
+            position: Some(if boundary == "user" { "right" } else { "left" }.into()),
+            status: Some(if boundary == "streaming-success" { "work" } else { "finish" }.into()),
+            hidden: boundary == "hidden-success", created_at: 2, backend_turn_id: Some("turn-original".into()),
+        };
+        repo.insert_message(USER_ID, &tip).await.unwrap();
+        let after = svc.read_suggestions(USER_ID, &conv.id).await.unwrap();
+        assert_eq!(after.eligible, boundary == "success", "boundary: {boundary}");
+        if boundary == "success" {
+            assert_eq!(after.source_message_id, before.source_message_id);
+            assert_eq!(after.generation, before.generation);
+        }
+    }
+}
+
+#[tokio::test]
+async fn acp_suggestions_without_saved_model_fail_safely_without_agent_execution() {
+    // Isolate this user's real process-wide Refresh budget from other tests.
+    const USER_ID: &str = "acp-suggestion-test-owner";
+    use aionui_api_types::{RefreshConversationSuggestionsRequest, SuggestionOutcome, SuggestionProvenance};
+    use aionui_db::IConversationRepository;
+    let db = init_database_memory().await.unwrap();
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, created_at, updated_at) VALUES (?, ?, 'fixture', 1, 1)",
+    )
+    .bind(USER_ID)
+    .bind(USER_ID)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let repo = Arc::new(SqliteConversationRepository::new(db.pool().clone()));
+    let broadcaster = Arc::new(TestBroadcaster::new());
+    let svc = ConversationService::new(
+        std::env::temp_dir(),
+        broadcaster.clone(),
+        Arc::new(EmptySkillResolver),
+        Arc::new(SuggestionExecutionTrap),
+        repo.clone(),
+        Arc::new(aionui_db::SqliteAgentMetadataRepository::new(db.pool().clone())),
+        Arc::new(aionui_db::SqliteAcpSessionRepository::new(db.pool().clone())),
+    );
+    let conversation = svc.create(USER_ID, make_create_req()).await.unwrap();
+    assert_eq!(conversation.r#type, AgentType::Acp);
+    assert!(conversation.model.is_none());
+    let row = aionui_db::models::MessageRow {
+        id: "acp-finished-answer".into(),
+        conversation_id: conversation.id.clone(),
+        msg_id: None,
+        r#type: "text".into(),
+        content: json!({"content":"A finished ACP answer"}).to_string(),
+        position: Some("left".into()),
+        status: Some("finish".into()),
+        hidden: false,
+        created_at: 1,
+        backend_turn_id: None,
+    };
+    repo.insert_message(USER_ID, &row).await.unwrap();
+    let original = repo.get(USER_ID, &conversation.id).await.unwrap().unwrap();
+    broadcaster.take_events();
+    for _ in 0..2 {
+        let current = svc.read_suggestions(USER_ID, &conversation.id).await.unwrap();
+        assert!(current.eligible);
+        let result = svc
+            .refresh_suggestions(
+                USER_ID,
+                &conversation.id,
+                RefreshConversationSuggestionsRequest {
+                    epoch: current.epoch,
+                    source_message_id: current.source_message_id.unwrap(),
+                    source_revision: current.source_revision.unwrap(),
+                    generation: current.generation,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.outcome, SuggestionOutcome::Failed);
+        assert_eq!(result.provenance, SuggestionProvenance::Fallback);
+        assert!(result.retry);
+        assert!(!result.refreshing);
+        assert!(result.choices.is_empty());
+        assert!(svc.runtime_state().active_turn_id_for(&conversation.id).is_none());
+        let after = repo.get(USER_ID, &conversation.id).await.unwrap().unwrap();
+        assert_eq!(after.model, original.model);
+        assert_eq!(after.extra, original.extra);
+        assert_eq!(after.status, original.status);
+        assert_eq!(after.updated_at, original.updated_at);
+        assert_eq!(
+            repo.list_all_messages(USER_ID, &conversation.id).await.unwrap(),
+            vec![row.clone()]
+        );
+        let reopened = svc.read_suggestions(USER_ID, &conversation.id).await.unwrap();
+        assert_eq!(reopened.generation, result.generation);
+        assert_eq!(reopened.outcome, SuggestionOutcome::Failed);
+    }
+    let events = broadcaster.take_events();
+    assert_eq!(events.len(), 4);
+    assert!(
+        events
+            .iter()
+            .all(|event| event.name == "conversation.suggestion" && event.data["user_id"] == USER_ID)
+    );
+}
+
+#[tokio::test]
+async fn suggestions_read_is_owner_scoped_model_free_and_does_not_write_messages() {
+    use aionui_api_types::{RefreshConversationSuggestionsRequest, SuggestionOutcome};
+    use aionui_db::IConversationRepository;
+    let db = init_database_memory().await.unwrap();
+    let repo = Arc::new(SqliteConversationRepository::new(db.pool().clone()));
+    let broadcaster = Arc::new(TestBroadcaster::new());
+    let runtime = Arc::new(aionui_conversation::runtime_state::ConversationRuntimeStateService::default());
+    let svc = ConversationService::new(
+        std::env::temp_dir(),
+        broadcaster.clone(),
+        Arc::new(EmptySkillResolver),
+        Arc::new(NoopTaskManager),
+        repo.clone(),
+        Arc::new(aionui_db::SqliteAgentMetadataRepository::new(db.pool().clone())),
+        Arc::new(aionui_db::SqliteAcpSessionRepository::new(db.pool().clone())),
+    )
+    .with_runtime_state(runtime.clone());
+    let conversation = svc.create(USER_ID, make_create_req()).await.unwrap();
+    assert!(!svc.read_suggestions(USER_ID, &conversation.id).await.unwrap().eligible);
+    assert!(matches!(
+        svc.read_suggestions("other-owner", &conversation.id).await,
+        Err(ConversationError::NotFound { .. })
+    ));
+    let row = aionui_db::models::MessageRow {
+        id: "suggestion-source".into(),
+        conversation_id: conversation.id.clone(),
+        msg_id: None,
+        r#type: "text".into(),
+        content: json!({"content":"A completed answer"}).to_string(),
+        position: Some("left".into()),
+        status: Some("finish".into()),
+        hidden: false,
+        created_at: aionui_common::now_ms(),
+        backend_turn_id: None,
+    };
+    repo.insert_message(USER_ID, &row).await.unwrap();
+    let first = svc.read_suggestions(USER_ID, &conversation.id).await.unwrap();
+    assert!(first.eligible);
+    assert_eq!(first.outcome, SuggestionOutcome::Unsupported);
+    let claim = runtime.try_claim_turn(&conversation.id, "new-turn").unwrap();
+    assert!(!svc.read_suggestions(USER_ID, &conversation.id).await.unwrap().eligible);
+    drop(claim);
+    // The live turn invalidated the prior source generation even though the
+    // persisted answer row has not changed in this fixture.
+    assert!(
+        svc.read_suggestions(USER_ID, &conversation.id)
+            .await
+            .unwrap()
+            .generation
+            > first.generation
+    );
+    let reopened = svc.read_suggestions(USER_ID, &conversation.id).await.unwrap();
+    assert_eq!(
+        svc.read_suggestions(USER_ID, &conversation.id)
+            .await
+            .unwrap()
+            .generation,
+        reopened.generation
+    );
+    let request = RefreshConversationSuggestionsRequest {
+        epoch: reopened.epoch,
+        source_message_id: reopened.source_message_id.unwrap(),
+        source_revision: reopened.source_revision.unwrap(),
+        generation: reopened.generation,
+    };
+    assert!(matches!(
+        svc.refresh_suggestions("other-owner", &conversation.id, request.clone())
+            .await,
+        Err(ConversationError::NotFound { .. })
+    ));
+    // ACP fixture has no configured HTTP model: technical failure, not intentional none.
+    let failed = svc
+        .refresh_suggestions(USER_ID, &conversation.id, request)
+        .await
+        .unwrap();
+    assert_eq!(failed.outcome, SuggestionOutcome::Failed);
+    assert!(failed.retry);
+    assert_eq!(
+        repo.list_all_messages(USER_ID, &conversation.id).await.unwrap(),
+        vec![row]
+    );
+    let event = broadcaster
+        .take_events()
+        .into_iter()
+        .find(|event| event.name == "conversation.suggestion")
+        .unwrap();
+    assert_eq!(event.data["user_id"], USER_ID);
+    assert_eq!(event.data["conversation_id"], conversation.id);
+    // Deliver the actual feature event through the real user-scoped WS manager.
+    let manager = aionui_realtime::WebSocketManager::new();
+    let (owner_tx, mut owner_rx) = tokio::sync::mpsc::channel(4);
+    let (other_tx, mut other_rx) = tokio::sync::mpsc::channel(4);
+    manager.add_client_for_user(USER_ID.into(), "owner-token".into(), owner_tx);
+    manager.add_client_for_user("other-owner".into(), "other-token".into(), other_tx);
+    manager.broadcast(event);
+    assert!(owner_rx.try_recv().is_ok());
+    assert!(matches!(
+        other_rx.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    let task_manager: Arc<dyn IWorkerTaskManager> = Arc::new(NoopTaskManager);
+    // Even a rejected new submission must invalidate the captured Refresh token.
+    let send: aionui_api_types::SendMessageRequest = serde_json::from_value(json!({"content":"New turn"})).unwrap();
+    let _ = svc.send_message(USER_ID, &conversation.id, send, &task_manager).await;
+    let after_send = svc.read_suggestions(USER_ID, &conversation.id).await.unwrap();
+    assert_ne!(after_send.generation, failed.generation);
+    svc.delete(USER_ID, &conversation.id).await.unwrap();
+    assert!(matches!(
+        svc.read_suggestions(USER_ID, &conversation.id).await,
+        Err(ConversationError::NotFound { .. })
+    ));
+}
+
+#[tokio::test]
+async fn suggestions_inflight_http_cannot_publish_after_delete() {
+    assert_suggestions_inflight_invalidation("delete").await;
+}
+
+#[tokio::test]
+async fn suggestions_inflight_http_cannot_publish_after_send_attempt() {
+    assert_suggestions_inflight_invalidation("send").await;
+}
+
+#[tokio::test]
+async fn suggestions_inflight_http_cannot_publish_for_superseded_answer() {
+    assert_suggestions_inflight_invalidation("answer").await;
+}
+
+#[tokio::test]
+async fn suggestions_inflight_http_cannot_publish_after_user_row() {
+    assert_suggestions_inflight_invalidation("user").await;
+}
+
+#[tokio::test]
+async fn suggestions_inflight_http_cannot_publish_after_revert() {
+    assert_suggestions_inflight_invalidation("revert").await;
+}
+
+#[tokio::test]
+async fn suggestions_inflight_http_cannot_publish_after_accepted_agent_send() {
+    assert_suggestions_inflight_invalidation("accepted-send").await;
+}
+
+#[tokio::test]
+async fn suggestions_http_success_publishes_and_reopens_without_message_writes() {
+    assert_suggestions_inflight_invalidation("ready").await;
+}
+
+#[tokio::test]
+async fn suggestions_http_explicit_none_reopens_without_fallback_or_message_writes() {
+    assert_suggestions_inflight_invalidation("none").await;
+}
+
+async fn assert_suggestions_inflight_invalidation(change: &str) {
+    use aionui_api_types::RefreshConversationSuggestionsRequest;
+    use aionui_db::{ConversationRowUpdate, CreateProviderParams, IConversationRepository, IProviderRepository};
+    use axum::{Json, Router, routing::post};
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let entered_handler = entered.clone();
+    let release_handler = release.clone();
+    let response_text = if change == "none" { "[]" } else { "[\"Late choice\"]" };
+    let app = Router::new().route(
+        "/chat/completions",
+        post(move || {
+            let entered = entered_handler.clone();
+            let release = release_handler.clone();
+            async move {
+                entered.notify_one();
+                release.notified().await;
+                Json(json!({"choices":[{"finish_reason":"stop","message":{"content":response_text}}]}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let db = init_database_memory().await.unwrap();
+    let repo = Arc::new(SqliteConversationRepository::new(db.pool().clone()));
+    let provider_repo = Arc::new(aionui_db::SqliteProviderRepository::new(db.pool().clone()));
+    let key = [9u8; 32];
+    let encrypted = aionui_common::encrypt_string("fixture-key", &key).unwrap();
+    provider_repo
+        .create(CreateProviderParams {
+            id: Some("p"),
+            user_id: USER_ID,
+            platform: "openai",
+            name: "fixture",
+            base_url: &base,
+            api_key_encrypted: &encrypted,
+            models: "[\"m\"]",
+            enabled: true,
+            capabilities: "[]",
+            context_limit: None,
+            model_protocols: None,
+            model_enabled: None,
+            model_health: None,
+            model_settings: "{}",
+            bedrock_config: None,
+            is_full_url: false,
+        })
+        .await
+        .unwrap();
+    let broadcaster = Arc::new(TestBroadcaster::new());
+    let svc = ConversationService::new(
+        std::env::temp_dir(),
+        broadcaster.clone(),
+        Arc::new(EmptySkillResolver),
+        Arc::new(NoopTaskManager),
+        repo.clone(),
+        Arc::new(aionui_db::SqliteAgentMetadataRepository::new(db.pool().clone())),
+        Arc::new(aionui_db::SqliteAcpSessionRepository::new(db.pool().clone())),
+    )
+    .with_suggestion_encryption_key(key);
+    svc.with_provider_repo(provider_repo);
+    let create = if change == "revert" {
+        serde_json::from_value(json!({
+            "type":"aionrs",
+            "extra":{"workspace":ensure_test_workspace_path(),"backend":"aionrs"}
+        }))
+        .unwrap()
+    } else {
+        make_create_req()
+    };
+    let conversation = svc.create(USER_ID, create).await.unwrap();
+    repo.update(
+        USER_ID,
+        &conversation.id,
+        &ConversationRowUpdate {
+            model: Some(Some(json!({"provider_id":"p","model":"m"}).to_string())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    repo.insert_message(
+        USER_ID,
+        &aionui_db::models::MessageRow {
+            id: "race-answer".into(),
+            conversation_id: conversation.id.clone(),
+            msg_id: None,
+            r#type: "text".into(),
+            content: json!({"content":"Original answer"}).to_string(),
+            position: Some("left".into()),
+            status: Some("finish".into()),
+            hidden: false,
+            created_at: 1,
+            backend_turn_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let current = svc.read_suggestions(USER_ID, &conversation.id).await.unwrap();
+    let request = RefreshConversationSuggestionsRequest {
+        epoch: current.epoch,
+        source_message_id: current.source_message_id.unwrap(),
+        source_revision: current.source_revision.unwrap(),
+        generation: current.generation,
+    };
+    let worker = svc.clone();
+    let id = conversation.id.clone();
+    let pending = tokio::spawn(async move { worker.refresh_suggestions(USER_ID, &id, request).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    match change {
+        "ready" | "none" => {}
+        "delete" => svc.delete(USER_ID, &conversation.id).await.unwrap(),
+        "revert" => {
+            let result = svc
+                .revert(
+                    USER_ID,
+                    &conversation.id,
+                    aionui_api_types::RevertConversationRequest {
+                        message_id: "race-answer".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.truncated_count, 1);
+            assert!(
+                repo.list_all_messages(USER_ID, &conversation.id)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        "accepted-send" => {
+            let sent = Arc::new(tokio::sync::Notify::new());
+            let agent = Arc::new(HeldSendAgent {
+                id: conversation.id.clone(),
+                events: tokio::sync::broadcast::channel(32).0,
+                sent: sent.clone(),
+            });
+            let manager: Arc<dyn IWorkerTaskManager> =
+                Arc::new(HeldSendManager(aionui_ai_agent::AgentInstance::Mock(agent)));
+            let request = serde_json::from_value(json!({"content":"Accepted turn"})).unwrap();
+            let accepted = svc
+                .send_message(USER_ID, &conversation.id, request, &manager)
+                .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), sent.notified())
+                .await
+                .unwrap();
+            assert!(!accepted.msg_id.is_empty());
+            assert!(!accepted.turn_id.is_empty());
+            let messages = repo.list_all_messages(USER_ID, &conversation.id).await.unwrap();
+            assert!(
+                messages
+                    .iter()
+                    .any(|row| row.position.as_deref() == Some("right") && row.content.contains("Accepted turn"))
+            );
+            assert!(svc.runtime_state().active_turn_id_for(&conversation.id).is_some());
+        }
+        "send" => {
+            let manager: Arc<dyn IWorkerTaskManager> = Arc::new(NoopTaskManager);
+            let request = serde_json::from_value(json!({"content":"New turn"})).unwrap();
+            // This fixture cannot start an agent. Even an attempted submission must
+            // invalidate work already in flight without depending on source changes.
+            let _ = svc.send_message(USER_ID, &conversation.id, request, &manager).await;
+        }
+        "answer" | "user" => {
+            repo.insert_message(
+                USER_ID,
+                &aionui_db::models::MessageRow {
+                    id: "new-source".into(),
+                    conversation_id: conversation.id.clone(),
+                    msg_id: None,
+                    r#type: "text".into(),
+                    content: json!({"content":"Newer text"}).to_string(),
+                    position: Some(if change == "answer" { "left" } else { "right" }.into()),
+                    status: Some("finish".into()),
+                    hidden: false,
+                    created_at: 2,
+                    backend_turn_id: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        _ => unreachable!(),
+    }
+    release.notify_one();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    if change == "ready" || change == "none" {
+        use aionui_api_types::{SuggestionOutcome, SuggestionProvenance};
+        let published = result.unwrap();
+        assert_eq!(
+            published.outcome,
+            if change == "ready" {
+                SuggestionOutcome::Ready
+            } else {
+                SuggestionOutcome::None
+            }
+        );
+        assert_eq!(published.provenance, SuggestionProvenance::Model);
+        assert!(!published.refreshing);
+        assert!(!published.retry);
+        assert_eq!(
+            published.choices,
+            if change == "ready" {
+                vec!["Late choice".to_owned()]
+            } else {
+                vec![]
+            }
+        );
+        let reopened = svc.read_suggestions(USER_ID, &conversation.id).await.unwrap();
+        assert_eq!(reopened.generation, published.generation);
+        assert_eq!(reopened.outcome, published.outcome);
+        assert_eq!(reopened.choices, published.choices);
+        let messages = repo.list_all_messages(USER_ID, &conversation.id).await.unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].id, "race-answer");
+        let events = broadcaster.take_events();
+        let suggestions: Vec<_> = events
+            .iter()
+            .filter(|event| event.name == "conversation.suggestion")
+            .collect();
+        assert_eq!(suggestions.len(), 2);
+        assert_eq!(suggestions[0].data["refreshing"], true);
+        assert_eq!(suggestions[1].data["user_id"], USER_ID);
+        assert_eq!(suggestions[1].data["generation"], published.generation);
+        server.abort();
+        return;
+    }
+    if change == "delete" {
+        assert!(matches!(result, Err(ConversationError::NotFound { .. })));
+    } else {
+        assert!(matches!(result, Err(ConversationError::Busy { ref reason }) if reason == "SUGGESTIONS_STALE"));
+        let latest = svc.read_suggestions(USER_ID, &conversation.id).await.unwrap();
+        assert!(!latest.refreshing);
+        assert!(latest.choices.is_empty());
+        if change == "answer" {
+            assert_eq!(latest.source_message_id.as_deref(), Some("new-source"));
+        } else if change == "user" {
+            assert!(!latest.eligible);
+        }
+    }
+    assert!(
+        !broadcaster
+            .take_events()
+            .iter()
+            .any(|event| event.name == "conversation.suggestion" && event.data["refreshing"] != true)
+    );
+    server.abort();
 }
 
 // ── T1: Create conversation ────────────────────────────────────────

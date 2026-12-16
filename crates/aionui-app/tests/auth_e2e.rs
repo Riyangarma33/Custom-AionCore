@@ -11,6 +11,34 @@ use tower::ServiceExt;
 
 use aionui_app::{AppConfig, AppServices};
 
+#[tokio::test]
+async fn suggestion_endpoints_require_authentication() {
+    let (app, _) = build_app().await;
+    let read = app
+        .clone()
+        .oneshot(get_request("/api/conversations/unknown/suggestions"))
+        .await
+        .unwrap();
+    assert_eq!(read.status(), StatusCode::UNAUTHORIZED);
+    // Supply valid CSRF so this assertion specifically exercises authentication.
+    let refresh = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/conversations/unknown/suggestions/refresh")
+                .header("content-type", "application/json")
+                .header("x-csrf-token", "test-csrf")
+                .header("cookie", "aionui-csrf-token=test-csrf")
+                .body(Body::from(
+                    r#"{"epoch":"e","source_message_id":"m","source_revision":"r","generation":1}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refresh.status(), StatusCode::UNAUTHORIZED);
+}
+
 // ---------------------------------------------------------------------------
 // Test helpers
 // ---------------------------------------------------------------------------

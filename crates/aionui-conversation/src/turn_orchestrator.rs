@@ -477,6 +477,7 @@ impl ConversationTurnOrchestrator {
         let mut replay_started_at = None;
         let mut final_error_message;
         let mut auth_failure = false;
+        let mut suggestion_success = false;
 
         info!(conversation_id = %conv_id, turn_id = %turn_id, "conversation turn orchestrator started");
 
@@ -512,6 +513,10 @@ impl ConversationTurnOrchestrator {
 
             let lifecycle = runtime_state.lifecycle_for(&conv_id);
             if !attempt_result.outcome.terminal.is_error() {
+                suggestion_success = matches!(
+                    attempt_result.outcome.terminal,
+                    crate::stream_relay::RelayTerminal::Finish
+                ) && lifecycle == RuntimeLifecycleState::Active;
                 final_error_message = None;
                 if replayed {
                     info!(
@@ -645,6 +650,12 @@ impl ConversationTurnOrchestrator {
         self.service
             .complete_released_turn(&input.user_id, &conv_id, &turn_id, was_deleting)
             .await;
+
+        if suggestion_success && !final_failed && !was_deleting {
+            self.service
+                .generate_completed_turn_suggestions(&input.user_id, &conv_id)
+                .await;
+        }
 
         ConversationTurnResult {
             status: if final_failed {

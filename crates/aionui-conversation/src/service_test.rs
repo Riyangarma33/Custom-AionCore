@@ -1463,6 +1463,153 @@ async fn seed_test_user(pool: &sqlx::SqlitePool, user_id: &str) {
     .unwrap();
 }
 
+#[tokio::test]
+async fn finished_user_turn_automatically_attempts_suggestions_without_browser() {
+    use aionui_db::{CreateProviderParams, IProviderRepository};
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = requests.clone();
+    let app = axum::Router::new().route("/chat/completions", axum::routing::post(move || {
+        let counted = counted.clone();
+        async move {
+            counted.fetch_add(1, Ordering::SeqCst);
+            axum::Json(json!({"choices":[{"finish_reason":"stop","message":{"content":"[\"Explore a contextual example\"]"}}]}))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let db = init_database_memory().await.unwrap();
+    let providers = Arc::new(aionui_db::SqliteProviderRepository::new(db.pool().clone()));
+    let key = [8u8; 32];
+    let encrypted = aionui_common::encrypt_string("fixture-key", &key).unwrap();
+    providers
+        .create(CreateProviderParams {
+            id: Some("auto-provider"),
+            user_id: "system_default_user",
+            platform: "openai",
+            name: "fixture",
+            base_url: &base,
+            api_key_encrypted: &encrypted,
+            models: "[\"m\"]",
+            enabled: true,
+            capabilities: "[]",
+            context_limit: None,
+            model_protocols: None,
+            model_enabled: None,
+            model_health: None,
+            model_settings: "{}",
+            bedrock_config: None,
+            is_full_url: false,
+        })
+        .await
+        .unwrap();
+    let (svc, bus, repo, _) = make_service();
+    let svc = svc.with_suggestion_encryption_key(key);
+    svc.with_provider_repo(providers);
+    let conv = svc.create("system_default_user", make_create_req()).await.unwrap();
+    repo.update(
+        "system_default_user",
+        &conv.id,
+        &ConversationRowUpdate {
+            model: Some(Some(json!({"provider_id":"auto-provider","model":"m"}).to_string())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let agent = Arc::new(ScriptedAgent::new(
+        &conv.id,
+        vec![vec![
+            AgentStreamEvent::Text(TextEventData {
+                content: "A completed answer".into(),
+            }),
+            AgentStreamEvent::Finish(FinishEventData::default()),
+        ]],
+    ));
+    let manager: Arc<dyn IWorkerTaskManager> =
+        Arc::new(RebuildingScriptedTaskManager::new(vec![AgentInstance::Mock(agent)]));
+    svc.send_message("system_default_user", &conv.id, make_send_req(), &manager)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if bus
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|event| event.name == "conversation.suggestion" && event.data["refreshing"] == false)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let result = svc.read_suggestions("system_default_user", &conv.id).await.unwrap();
+    assert_eq!(result.choices, vec!["Explore a contextual example"]);
+    svc.generate_completed_turn_suggestions("system_default_user", &conv.id)
+        .await;
+    let reopened = svc.read_suggestions("system_default_user", &conv.id).await.unwrap();
+    assert_eq!(reopened.generation, result.generation);
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn automatic_suggestions_attempt_once_and_reads_do_not_retry() {
+    let (svc, bus, repo, _) = make_service();
+    let conversation = svc.create("auto-suggestions-owner", make_create_req()).await.unwrap();
+    repo.insert_message(
+        "auto-suggestions-owner",
+        &MessageRow {
+            id: "auto-answer".into(),
+            conversation_id: conversation.id.clone(),
+            msg_id: None,
+            r#type: "text".into(),
+            content: json!({"content":"A finished answer"}).to_string(),
+            position: Some("left".into()),
+            status: Some("finish".into()),
+            hidden: false,
+            created_at: 1,
+            backend_turn_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let initial = svc
+        .read_suggestions("auto-suggestions-owner", &conversation.id)
+        .await
+        .unwrap();
+    assert_eq!(initial.outcome, aionui_api_types::SuggestionOutcome::Unsupported);
+    svc.generate_completed_turn_suggestions("auto-suggestions-owner", &conversation.id)
+        .await;
+    let failed = svc
+        .read_suggestions("auto-suggestions-owner", &conversation.id)
+        .await
+        .unwrap();
+    assert_eq!(failed.outcome, aionui_api_types::SuggestionOutcome::Failed);
+    svc.generate_completed_turn_suggestions("auto-suggestions-owner", &conversation.id)
+        .await;
+    let reopened = svc
+        .read_suggestions("auto-suggestions-owner", &conversation.id)
+        .await
+        .unwrap();
+    assert_eq!(failed.generation, reopened.generation);
+    assert_eq!(repo.messages.lock().unwrap().len(), 1);
+    let events = bus.events.lock().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.name == "conversation.suggestion")
+            .count(),
+        2
+    );
+}
+
 fn make_create_req() -> CreateConversationRequest {
     let workspace = ensure_test_workspace_path();
     serde_json::from_value(json!({

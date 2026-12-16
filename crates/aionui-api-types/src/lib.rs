@@ -36,6 +36,7 @@ mod skill;
 mod skill_delivery;
 mod skill_runtime;
 mod specs;
+mod suggestion;
 mod system;
 mod team;
 mod team_mcp;
@@ -205,6 +206,9 @@ pub use skill_runtime::{
     SkillRuntimeErrorPayload, SkillRuntimeMeta,
 };
 pub use specs::*;
+pub use suggestion::{
+    ConversationSuggestionResponse, RefreshConversationSuggestionsRequest, SuggestionOutcome, SuggestionProvenance,
+};
 pub use system::{
     ClientPreferencesResponse, CurrentUserResponse, FeedbackDiagnosticsContextResponse,
     FeedbackDiagnosticsPrivacyResponse, FeedbackDiagnosticsProfileResponse, FeedbackDiagnosticsQuery,
