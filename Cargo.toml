@@ -219,6 +219,9 @@ debug = "line-tables-only"
 split-debuginfo = "unpacked"
 incremental = false
 
+[profile.dev.package."*"]
+debug = false
+
 [profile.test]
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
