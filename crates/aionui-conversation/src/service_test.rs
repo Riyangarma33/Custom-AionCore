@@ -1508,7 +1508,11 @@ async fn finished_user_turn_automatically_attempts_suggestions_without_browser()
     let (svc, bus, repo, _) = make_service();
     let svc = svc.with_suggestion_encryption_key(key);
     svc.with_provider_repo(providers);
-    let conv = svc.create("system_default_user", make_create_req()).await.unwrap();
+    // HTTP suggestions are intentionally native-Aion-only; an ACP fixture
+    // would now exercise the unsupported-backend path rather than this regression.
+    let request =
+        serde_json::from_value(json!({"type":"aionrs", "extra":{"workspace":ensure_test_workspace_path()}})).unwrap();
+    let conv = svc.create("system_default_user", request).await.unwrap();
     repo.update(
         "system_default_user",
         &conv.id,
@@ -1519,15 +1523,18 @@ async fn finished_user_turn_automatically_attempts_suggestions_without_browser()
     )
     .await
     .unwrap();
-    let agent = Arc::new(ScriptedAgent::new(
-        &conv.id,
-        vec![vec![
-            AgentStreamEvent::Text(TextEventData {
-                content: "A completed answer".into(),
-            }),
-            AgentStreamEvent::Finish(FinishEventData::default()),
-        ]],
-    ));
+    let agent = Arc::new(
+        ScriptedAgent::new(
+            &conv.id,
+            vec![vec![
+                AgentStreamEvent::Text(TextEventData {
+                    content: "A completed answer".into(),
+                }),
+                AgentStreamEvent::Finish(FinishEventData::default()),
+            ]],
+        )
+        .with_separate_reply_timestamp(),
+    );
     let manager: Arc<dyn IWorkerTaskManager> =
         Arc::new(RebuildingScriptedTaskManager::new(vec![AgentInstance::Mock(agent)]));
     svc.send_message("system_default_user", &conv.id, make_send_req(), &manager)
@@ -1548,7 +1555,19 @@ async fn finished_user_turn_automatically_attempts_suggestions_without_browser()
         }
     })
     .await
-    .unwrap();
+    .expect("successful completed turn must publish settled suggestions within five seconds");
+    {
+        let messages = repo.messages.lock().unwrap();
+        let user = messages
+            .iter()
+            .find(|m| m.position.as_deref() == Some("right"))
+            .unwrap();
+        let answer = messages.iter().find(|m| m.position.as_deref() == Some("left")).unwrap();
+        assert!(
+            answer.created_at > user.created_at,
+            "fixture must order the answer after its user message independently of random IDs"
+        );
+    }
     let result = svc.read_suggestions("system_default_user", &conv.id).await.unwrap();
     assert_eq!(result.choices, vec!["Explore a contextual example"]);
     svc.generate_completed_turn_suggestions("system_default_user", &conv.id)
@@ -1608,6 +1627,192 @@ async fn automatic_suggestions_attempt_once_and_reads_do_not_retry() {
             .count(),
         2
     );
+}
+
+#[tokio::test]
+async fn codex_suggestions_use_isolated_route_for_auto_and_refresh_without_http_model_or_runtime() {
+    use futures_util::FutureExt;
+    let repo = Arc::new(MockRepo::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let recorded = calls.clone();
+    let manager = aionui_ai_agent::WorkerTaskManagerImpl::new(Arc::new(|_| {
+        async { panic!("suggestions must not build the interactive runtime") }.boxed()
+    }))
+    .with_codex_suggestion_factory(Arc::new(move |options, context| {
+        let recorded = recorded.clone();
+        async move {
+            assert_eq!(options.context.conversation.user_id, "codex-suggestions-owner");
+            assert!(context.contains("A finished answer"));
+            recorded.fetch_add(1, Ordering::SeqCst);
+            Ok(vec!["Show an example".into()])
+        }
+        .boxed()
+    }));
+    let svc = ConversationService::new(
+        std::env::temp_dir(),
+        Arc::new(MockBroadcaster::new()),
+        Arc::new(FixedSkillResolver { names: vec![] }),
+        Arc::new(manager),
+        repo.clone(),
+        Arc::new(StubAgentMetadataRepo),
+        Arc::new(StubAcpSessionRepo::default()),
+    );
+    let conversation = svc
+        .create("codex-suggestions-owner", make_create_req_with_backend("codex"))
+        .await
+        .unwrap();
+    assert!(
+        repo.get("codex-suggestions-owner", &conversation.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .model
+            .is_none()
+    );
+    repo.insert_message(
+        "codex-suggestions-owner",
+        &MessageRow {
+            id: "codex-suggestion-answer".into(),
+            conversation_id: conversation.id.clone(),
+            msg_id: None,
+            r#type: "text".into(),
+            content: json!({"content":"A finished answer"}).to_string(),
+            position: Some("left".into()),
+            status: Some("finish".into()),
+            hidden: false,
+            created_at: 1,
+            backend_turn_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    svc.generate_completed_turn_suggestions("codex-suggestions-owner", &conversation.id)
+        .await;
+    let current = svc
+        .read_suggestions("codex-suggestions-owner", &conversation.id)
+        .await
+        .unwrap();
+    assert_eq!(current.choices, vec!["Show an example".to_owned()]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // The ordinary refresh throttle is deliberately retained; the test advances
+    // real time only for this flow rather than bypassing cache invariants.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let result = svc
+        .refresh_suggestions(
+            "codex-suggestions-owner",
+            &conversation.id,
+            aionui_api_types::RefreshConversationSuggestionsRequest {
+                epoch: current.epoch,
+                generation: current.generation,
+                source_message_id: current.source_message_id.unwrap(),
+                source_revision: current.source_revision.unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.choices, vec!["Show an example".to_owned()]);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(svc.task_manager().active_count(), 0);
+    assert_eq!(repo.messages.lock().unwrap().len(), 1);
+    assert!(matches!(
+        svc.read_suggestions("another-owner", &conversation.id).await,
+        Err(ConversationError::NotFound { .. })
+    ));
+}
+
+#[tokio::test]
+async fn codex_suggestions_discard_inflight_selected_model_and_launch_changes() {
+    use futures_util::FutureExt;
+    for change in ["current_model_id", "agent_id"] {
+        let owner = format!("codex-stale-{change}");
+        let repo = Arc::new(MockRepo::new());
+        let bus = Arc::new(MockBroadcaster::new());
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let entered_factory = entered.clone();
+        let release_factory = release.clone();
+        let manager = aionui_ai_agent::WorkerTaskManagerImpl::new(Arc::new(|_| {
+            async { panic!("isolated suggestions must not build a runtime") }.boxed()
+        }))
+        .with_codex_suggestion_factory(Arc::new(move |_, _| {
+            let entered = entered_factory.clone();
+            let release = release_factory.clone();
+            async move {
+                entered.notify_one();
+                release.notified().await;
+                Ok(vec!["Stale model choice".into()])
+            }
+            .boxed()
+        }));
+        let svc = ConversationService::new(
+            std::env::temp_dir(),
+            bus.clone(),
+            Arc::new(FixedSkillResolver { names: vec![] }),
+            Arc::new(manager),
+            repo.clone(),
+            Arc::new(StubAgentMetadataRepo),
+            Arc::new(StubAcpSessionRepo::default()),
+        );
+        let conv = svc.create(&owner, make_create_req_with_backend("codex")).await.unwrap();
+        repo.insert_message(
+            &owner,
+            &MessageRow {
+                id: format!("answer-{change}"),
+                conversation_id: conv.id.clone(),
+                msg_id: None,
+                r#type: "text".into(),
+                content: json!({"content":"A finished answer"}).to_string(),
+                position: Some("left".into()),
+                status: Some("finish".into()),
+                hidden: false,
+                created_at: 1,
+                backend_turn_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let current = svc.read_suggestions(&owner, &conv.id).await.unwrap();
+        let request = aionui_api_types::RefreshConversationSuggestionsRequest {
+            epoch: current.epoch,
+            generation: current.generation,
+            source_message_id: current.source_message_id.unwrap(),
+            source_revision: current.source_revision.unwrap(),
+        };
+        let worker = svc.clone();
+        let id = conv.id.clone();
+        let user = owner.clone();
+        let pending = tokio::spawn(async move { worker.refresh_suggestions(&user, &id, request).await });
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        let row = repo.get(&owner, &conv.id).await.unwrap().unwrap();
+        let mut extra: serde_json::Value = serde_json::from_str(&row.extra).unwrap();
+        extra[change] = json!("changed-during-generation");
+        repo.update(
+            &owner,
+            &conv.id,
+            &ConversationRowUpdate {
+                extra: Some(extra.to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        release.notify_one();
+        assert!(
+            matches!(pending.await.unwrap(), Err(ConversationError::Busy { reason }) if reason == "SUGGESTIONS_STALE")
+        );
+        let latest = svc.read_suggestions(&owner, &conv.id).await.unwrap();
+        assert!(latest.choices.is_empty());
+        assert!(!latest.refreshing);
+        assert!(latest.generation > current.generation);
+        let events = bus.events.lock().unwrap();
+        let suggestions: Vec<_> = events.iter().filter(|e| e.name == "conversation.suggestion").collect();
+        assert_eq!(suggestions.len(), 1, "only the loading event may be published");
+        assert_eq!(suggestions[0].data["refreshing"], true);
+        assert_eq!(repo.messages.lock().unwrap().len(), 1);
+        assert_eq!(svc.task_manager().active_count(), 0);
+    }
 }
 
 fn make_create_req() -> CreateConversationRequest {
@@ -4099,6 +4304,7 @@ struct ScriptedAgent {
     scripts: Mutex<VecDeque<Vec<AgentStreamEvent>>>,
     sent_contents: Mutex<Vec<String>>,
     send_error: Option<AgentSendError>,
+    separate_reply_timestamp: bool,
 }
 
 impl ScriptedAgent {
@@ -4112,7 +4318,13 @@ impl ScriptedAgent {
             scripts: Mutex::new(VecDeque::from(scripts)),
             sent_contents: Mutex::new(vec![]),
             send_error: None,
+            separate_reply_timestamp: false,
         }
+    }
+
+    fn with_separate_reply_timestamp(mut self) -> Self {
+        self.separate_reply_timestamp = true;
+        self
     }
 
     fn with_agent_type(mut self, agent_type: AgentType) -> Self {
@@ -4163,6 +4375,15 @@ impl IAgentTask for ScriptedAgent {
 
     async fn send_message(&self, data: SendMessageData) -> Result<(), AgentSendError> {
         self.sent_contents.lock().unwrap().push(data.content);
+        if self.separate_reply_timestamp {
+            // MockRepo uses the production (created_at, id) ordering. A zero-I/O
+            // mock reply can otherwise share the persisted user's millisecond,
+            // letting random IDs decide which message is the latest boundary.
+            let sent_at = aionui_common::now_ms();
+            while aionui_common::now_ms() <= sent_at {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
         let script = self
             .scripts
             .lock()

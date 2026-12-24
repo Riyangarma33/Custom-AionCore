@@ -24,6 +24,10 @@ use crate::types::{AIONUI_RUNTIME_TOKEN_ENV, BuildTaskOptions, RuntimeCapabiliti
 pub type AgentFactory =
     Arc<dyn Fn(BuildTaskOptions) -> BoxFuture<'static, Result<AgentInstance, AgentError>> + Send + Sync>;
 
+/// Isolated completion factory, independent of the live runtime registry.
+pub type CodexSuggestionFactory =
+    Arc<dyn Fn(BuildTaskOptions, String) -> BoxFuture<'static, Result<Vec<String>, &'static str>> + Send + Sync>;
+
 /// Manages the lifecycle of active Agent tasks.
 ///
 /// Each conversation has at most one active task (keyed by conversation ID).
@@ -45,6 +49,15 @@ pub trait IWorkerTaskManager: Send + Sync {
         conversation_id: &str,
         options: BuildTaskOptions,
     ) -> Result<AgentInstance, AgentError>;
+
+    /// Generate through authorized Codex configuration even after idle eviction.
+    async fn complete_codex_suggestions(
+        &self,
+        _options: BuildTaskOptions,
+        _context: String,
+    ) -> Result<Vec<String>, &'static str> {
+        Err("unsupported suggestion backend")
+    }
 
     /// Kill and remove a task.
     fn kill(&self, conversation_id: &str, reason: Option<AgentKillReason>) -> Result<(), AgentError>;
@@ -94,6 +107,7 @@ type TaskSlot = Arc<OnceCell<ManagedAgentTask>>;
 pub struct WorkerTaskManagerImpl {
     tasks: DashMap<String, TaskSlot>,
     factory: AgentFactory,
+    codex_suggestion_factory: Option<CodexSuggestionFactory>,
     active_leases: Arc<ActiveLeaseRegistry>,
     runtime_token_service: Option<Arc<RuntimeTokenService>>,
 }
@@ -107,9 +121,15 @@ impl WorkerTaskManagerImpl {
         Self {
             tasks: DashMap::new(),
             factory,
+            codex_suggestion_factory: None,
             active_leases,
             runtime_token_service: None,
         }
+    }
+
+    pub fn with_codex_suggestion_factory(mut self, factory: CodexSuggestionFactory) -> Self {
+        self.codex_suggestion_factory = Some(factory);
+        self
     }
 
     pub fn with_runtime_token_service(mut self, runtime_token_service: Arc<RuntimeTokenService>) -> Self {
@@ -162,6 +182,20 @@ impl WorkerTaskManagerImpl {
 
 #[async_trait]
 impl IWorkerTaskManager for WorkerTaskManagerImpl {
+    async fn complete_codex_suggestions(
+        &self,
+        options: BuildTaskOptions,
+        context: String,
+    ) -> Result<Vec<String>, &'static str> {
+        let factory = self
+            .codex_suggestion_factory
+            .as_ref()
+            .ok_or("unsupported suggestion backend")?;
+        tokio::time::timeout(std::time::Duration::from_secs(60), factory(options, context))
+            .await
+            .map_err(|_| "codex suggestion deadline exceeded")?
+    }
+
     fn get_task(&self, conversation_id: &str) -> Option<AgentInstance> {
         self.initialised_instance(conversation_id)
     }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::config::{AppConfig, IdentityMode, derive_encryption_key};
 use aionui_ai_agent::{
     AcpSessionSyncService, AcpSkillManager, ActiveLeaseRegistry, AgentFactoryDeps, AgentRegistry, IWorkerTaskManager,
-    RuntimeTokenService, WorkerTaskManagerImpl, build_agent_factory,
+    RuntimeTokenService, WorkerTaskManagerImpl,
 };
 use aionui_auth::{CookieConfig, JwtService, QrTokenStore, resolve_encryption_secret, resolve_jwt_secret};
 use aionui_common::OnConversationDelete;
@@ -360,25 +360,28 @@ impl AppServices {
             machine_id,
         ));
 
-        let factory = build_agent_factory(AgentFactoryDeps {
-            skill_manager: AcpSkillManager::new_with_repo(skill_paths.clone(), skill_repo.clone()),
-            provider_repo,
-            conversation_repo: Some(conversation_repo.clone()),
-            encryption_key,
-            agent_registry: agent_registry.clone(),
-            acp_agent_service: acp_agent_service.clone(),
-            data_dir: data_dir.clone(),
-            dump_prompts,
-            broadcaster: event_bus.clone(),
-            backend_binary_path: backend_binary_path.clone(),
-            mcp_server_repo: Some(mcp_server_repo),
-            session_spawner,
-            // agy cannot prompt for tool permission in headless mode, so AionUi
-            // registers itself as its PreToolUse hook; the hook process calls
-            // back here to raise the user's permission card.
-            antigravity_hook_base_url: Some(runtime_base_url.clone()),
-            antigravity_hook_tokens: antigravity_hook_tokens.clone(),
-        });
+        let (factory, codex_suggestion_factory) = aionui_ai_agent::factory::build_agent_factories(
+            AgentFactoryDeps {
+                skill_manager: AcpSkillManager::new_with_repo(skill_paths.clone(), skill_repo.clone()),
+                provider_repo,
+                conversation_repo: Some(conversation_repo.clone()),
+                encryption_key,
+                agent_registry: agent_registry.clone(),
+                acp_agent_service: acp_agent_service.clone(),
+                data_dir: data_dir.clone(),
+                dump_prompts,
+                broadcaster: event_bus.clone(),
+                backend_binary_path: backend_binary_path.clone(),
+                mcp_server_repo: Some(mcp_server_repo),
+                session_spawner,
+                // agy cannot prompt for tool permission in headless mode, so AionUi
+                // registers itself as its PreToolUse hook; the hook process calls
+                // back here to raise the user's permission card.
+                antigravity_hook_base_url: Some(runtime_base_url.clone()),
+                antigravity_hook_tokens: antigravity_hook_tokens.clone(),
+            },
+            local,
+        );
 
         // Agent factory is now wired. Future extension/custom agents
         // that get written to `agent_metadata` will show up after the
@@ -387,6 +390,7 @@ impl AppServices {
         let runtime_token_service = Arc::new(RuntimeTokenService::new());
         let task_manager_concrete = Arc::new(
             WorkerTaskManagerImpl::new_with_active_leases(factory, active_lease_registry.clone())
+                .with_codex_suggestion_factory(codex_suggestion_factory)
                 .with_runtime_token_service(runtime_token_service.clone()),
         );
         let worker_task_manager: Arc<dyn IWorkerTaskManager> = task_manager_concrete.clone();

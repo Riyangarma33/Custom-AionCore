@@ -509,20 +509,6 @@ impl ConversationService {
                 .await
                 .map_err(|_| "conversation unavailable")?
                 .ok_or("conversation unavailable")?;
-            let model = crate::task_options::provider_model_from_conversation_row(&conversation);
-            if model.provider_id.is_empty() || model.model.is_empty() {
-                return Err("configured HTTP model unavailable");
-            }
-            let repo = self
-                .provider_repo
-                .read()
-                .ok()
-                .and_then(|repo| repo.clone())
-                .ok_or("provider unavailable")?;
-            let key = self
-                .suggestion_encryption_key
-                .as_ref()
-                .ok_or("credentials unavailable")?;
             let page = self
                 .conversation_repo
                 .list_messages_page(
@@ -543,11 +529,76 @@ impl ConversationService {
             if !authorized.eligible || authorized.generation != running.generation {
                 return Err("source changed before invocation");
             }
-            aionui_ai_agent::factory::suggestion_completion::complete(repo, key, user_id, &model, &context)
+            let options = if conversation.r#type == "acp" {
+                Some(
+                    self.build_task_options(&conversation)
+                        .await
+                        .map_err(|_| "launch configuration unavailable")?,
+                )
+            } else {
+                None
+            };
+            let selected_model = options.as_ref().and_then(suggestion_selected_model);
+            let backend = options.as_ref().and_then(build_options_backend);
+            let choices = match (conversation.r#type.as_str(), backend) {
+                ("acp", Some("codex")) => {
+                    self.task_manager
+                        .complete_codex_suggestions(options.ok_or("launch configuration unavailable")?, context)
+                        .await
+                }
+                ("aionrs", _) => {
+                    let model = crate::task_options::provider_model_from_conversation_row(&conversation);
+                    if model.provider_id.is_empty() || model.model.is_empty() {
+                        return Err("configured HTTP model unavailable");
+                    }
+                    let repo = self
+                        .provider_repo
+                        .read()
+                        .ok()
+                        .and_then(|repo| repo.clone())
+                        .ok_or("provider unavailable")?;
+                    let key = self
+                        .suggestion_encryption_key
+                        .as_ref()
+                        .ok_or("credentials unavailable")?;
+                    aionui_ai_agent::factory::suggestion_completion::complete(repo, key, user_id, &model, &context)
+                        .await
+                }
+                _ => Err("unsupported suggestion backend"),
+            };
+            let latest_row = self
+                .conversation_repo
+                .get(user_id, conversation_id)
                 .await
-                .and_then(crate::suggestions::validate_choices)
+                .map_err(|_| "conversation unavailable")?
+                .ok_or("conversation unavailable")?;
+            if latest_row.extra != conversation.extra
+                || latest_row.model != conversation.model
+                || latest_row.r#type != conversation.r#type
+            {
+                return Err("launch configuration changed");
+            }
+            if conversation.r#type == "acp" {
+                let latest_options = self
+                    .build_task_options(&latest_row)
+                    .await
+                    .map_err(|_| "launch configuration unavailable")?;
+                if suggestion_selected_model(&latest_options) != selected_model {
+                    return Err("selected model changed");
+                }
+            }
+            choices.and_then(crate::suggestions::validate_choices)
         }
         .await;
+        if matches!(
+            result,
+            Err("launch configuration changed" | "selected model changed" | "codex authorization changed")
+        ) {
+            crate::suggestions::invalidate(user_id, conversation_id);
+            return Err(ConversationError::Busy {
+                reason: "SUGGESTIONS_STALE".into(),
+            });
+        }
         if let Err(reason) = result.as_ref() {
             warn!(
                 conversation_id,
@@ -6059,6 +6110,17 @@ fn is_dated_auto_workspace_relative_path(relative: &Path) -> bool {
         parts.as_slice(),
         ["users", _user_dir, year, month, day, _file_name] if dated(year, month, day)
     )
+}
+
+fn suggestion_selected_model(options: &BuildTaskOptions) -> Option<String> {
+    match &options.context.kind {
+        AgentSessionKind::Acp(ctx) => ctx
+            .session_snapshot
+            .as_ref()
+            .and_then(|s| s.current_model_id.as_ref().map(|id| id.as_str().to_owned()))
+            .or_else(|| ctx.config.current_model_id.clone()),
+        _ => None,
+    }
 }
 
 fn build_options_backend(options: &BuildTaskOptions) -> Option<&str> {

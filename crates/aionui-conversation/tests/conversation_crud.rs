@@ -650,15 +650,12 @@ async fn assert_suggestions_inflight_invalidation(change: &str) {
     )
     .with_suggestion_encryption_key(key);
     svc.with_provider_repo(provider_repo);
-    let create = if change == "revert" {
-        serde_json::from_value(json!({
-            "type":"aionrs",
-            "extra":{"workspace":ensure_test_workspace_path(),"backend":"aionrs"}
-        }))
-        .unwrap()
-    } else {
-        make_create_req()
-    };
+    // HTTP suggestion regressions exercise native Aion, not an ACP backend.
+    let create = serde_json::from_value(json!({
+        "type":"aionrs",
+        "extra":{"workspace":ensure_test_workspace_path(),"backend":"aionrs"}
+    }))
+    .unwrap();
     let conversation = svc.create(USER_ID, create).await.unwrap();
     repo.update(
         USER_ID,

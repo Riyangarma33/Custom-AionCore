@@ -4,6 +4,7 @@ mod acp;
 mod acp_launch_policy;
 pub mod aionrs;
 mod antigravity;
+pub mod codex_suggestion_completion;
 mod context;
 pub(crate) mod provider_model_context;
 pub mod suggestion_completion;
@@ -69,12 +70,26 @@ pub struct AgentFactoryDeps {
 /// await ACP handshakes directly, without the scoped-thread + `block_on`
 /// bridge the old sync-factory version needed.
 pub fn build_agent_factory(deps: AgentFactoryDeps) -> AgentFactory {
-    let deps = Arc::new(deps);
+    build_agent_factories(deps, false).0
+}
 
-    Arc::new(move |options: BuildTaskOptions| {
+/// Share authorized launch dependencies without creating an interactive runtime.
+pub fn build_agent_factories(
+    deps: AgentFactoryDeps,
+    allow_local_cli_identity: bool,
+) -> (AgentFactory, crate::task_manager::CodexSuggestionFactory) {
+    let deps = Arc::new(deps);
+    let suggestion_deps = deps.clone();
+    let agent: AgentFactory = Arc::new(move |options: BuildTaskOptions| {
         let deps = deps.clone();
         async move { build_agent(deps, options).await }.boxed()
-    })
+    });
+    let suggestions: crate::task_manager::CodexSuggestionFactory = Arc::new(move |options, context| {
+        let deps = suggestion_deps.clone();
+        async move { codex_suggestion_completion::complete(deps, options, context, allow_local_cli_identity).await }
+            .boxed()
+    });
+    (agent, suggestions)
 }
 
 /// This conversation's skill delivery, resolved once per session build.
