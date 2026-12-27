@@ -25,6 +25,12 @@ impl PreSendHook for SessionNewPreludeHook {
             user_id: &ctx.params.user_id,
             preset_context: ctx.params.preset_context.as_deref(),
             skills: &ctx.params.config.skills,
+            workspace_skills: ctx
+                .params
+                .config
+                .workspace_skill_names
+                .as_deref()
+                .map(|names| (std::path::Path::new(&ctx.params.workspace.path), names)),
             // Read from `skill_delivery`, not `native_skills_dirs`. The old
             // signal meant "declares a workspace skills directory", which is not
             // the same as "can discover skills", and it is the field this

@@ -98,6 +98,11 @@ impl ConversationTurnOrchestrator {
     async fn run_attempt(&self, input: TurnAttemptInput) -> Result<TurnAttemptResult, ConversationTurnResult> {
         let build_started_at = now_ms();
         let availability_agent_id = availability_agent_id(&input.build_options);
+        let workspace_skill_names = input
+            .build_options
+            .context
+            .workspace_skill_names()
+            .map(<[String]>::to_vec);
         let backend = acp_backend_from_build_options(&input.build_options).map(str::to_owned);
         info!(
             conversation_id = %input.conv_id,
@@ -290,6 +295,7 @@ impl ConversationTurnOrchestrator {
             )
             .with_skill_resolver(self.service.skill_resolver())
             .with_allowed_skill_names(input.allowed_skill_names.clone())
+            .with_workspace_skill_snapshot(agent.workspace(), workspace_skill_names.as_deref())
             .with_runtime_state(Arc::clone(&runtime_state))
             .with_persistence(persistence.clone())
             .with_turn_completion(false)

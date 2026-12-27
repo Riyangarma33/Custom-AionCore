@@ -1338,11 +1338,31 @@ impl ConversationService {
         user_id: &str,
         req: CreateConversationRequest,
     ) -> Result<ConversationResponse, ConversationError> {
+        self.create_inner(user_id, req, true).await
+    }
+
+    async fn create_inner(
+        &self,
+        user_id: &str,
+        req: CreateConversationRequest,
+        allow_workspace_selection: bool,
+    ) -> Result<ConversationResponse, ConversationError> {
         let id = generate_short_id();
         let now = now_ms();
         let source = req.source.unwrap_or(ConversationSource::Aionui);
 
         let mut extra = req.extra;
+        let selected_workspace_skill_names = extra
+            .as_object_mut()
+            .and_then(|obj| {
+                obj.remove("workspace_skill_names"); // server-owned source snapshot
+                obj.remove("selected_workspace_skill_names")
+            })
+            .filter(|_| allow_workspace_selection)
+            .map(serde_json::from_value::<Vec<String>>)
+            .transpose()
+            .map_err(|_| ConversationError::bad_request("selected_workspace_skill_names must be an array of names"))?
+            .unwrap_or_default();
         strip_request_owner_user_id(&mut extra);
         // `extra.fork` is server-minted by the fork API only. A client-supplied
         // value would let anyone fork an arbitrary `parent_session_id` they do
@@ -1413,8 +1433,6 @@ impl ConversationService {
         // Determine whether the user chose this workspace ("custom") or we
         // auto-provision one under
         // `{data_dir}/conversations/YYYY/MM/DD/{label}-temp-{id}/`.
-        // Skill wiring runs for both kinds so native CLI discovery behaves
-        // consistently.
         let user_supplied_workspace = match extra
             .get("workspace")
             .and_then(|v| v.as_str())
@@ -1426,6 +1444,21 @@ impl ConversationService {
         if let Some(workspace) = user_supplied_workspace.as_ref() {
             extra["workspace"] = serde_json::Value::String(workspace.clone());
         }
+
+        let discovered = match user_supplied_workspace.as_deref() {
+            Some(workspace) => aionui_extension::scan_workspace_skills(Path::new(workspace)).await,
+            None => Vec::new(),
+        };
+        let workspace_skills =
+            aionui_extension::skill_service::select_workspace_skills(&discovered, &selected_workspace_skill_names);
+        let stale_names: Vec<_> = selected_workspace_skill_names
+            .into_iter()
+            .filter(|name| !workspace_skills.iter().any(|skill| skill.name == *name))
+            .collect();
+        if !stale_names.is_empty() {
+            return Err(ConversationError::WorkspaceSkillSelectionStale { names: stale_names });
+        }
+        let workspace_skill_names: Vec<_> = workspace_skills.iter().map(|skill| skill.name.clone()).collect();
 
         let assistant_backend = assistant_snapshot
             .as_ref()
@@ -1596,6 +1629,9 @@ impl ConversationService {
 
         let auto_inject_names = self.skill_resolver.auto_inject_names().await;
         let initial_skills = compute_initial_skills(&auto_inject_names, &preset_enabled, &exclude_auto_inject);
+        let (global_skills, _) =
+            aionui_extension::skill_service::split_skill_sources(&initial_skills, &workspace_skill_names);
+        let initial_skills = compute_initial_skills(&initial_skills, &workspace_skill_names, &[]);
 
         // Build the per-conversation skill VIEW under AionUi's own data dir.
         //
@@ -1610,10 +1646,11 @@ impl ConversationService {
         // building it for every conversation means a mode flipped in the registry
         // (a data-only change) needs no per-conversation backfill to take effect.
         if !initial_skills.is_empty() {
-            let resolved = self
+            let mut resolved = self
                 .skill_resolver
-                .resolve_skills_for_user(user_id, &initial_skills)
+                .resolve_skills_for_user(user_id, &global_skills)
                 .await;
+            resolved.extend(workspace_skills);
             if !resolved.is_empty() {
                 self.skill_resolver.sync_skill_view(user_id, &id, &resolved).await;
             }
@@ -1626,17 +1663,20 @@ impl ConversationService {
             );
         }
 
-        // Discover workspace skills as suggested/discovered list for Phase 2A modal display,
-        // without auto-activating or unioning into initial_skills / extra.skills.
-        if let Some(workspace_str) = extra.get("workspace").and_then(|v| v.as_str()) {
-            let ws_path = Path::new(workspace_str);
-            let discovered = aionui_extension::scan_workspace_skills(ws_path).await;
-            if !discovered.is_empty()
-                && let Some(obj) = extra.as_object_mut()
-            {
-                let discovered_val = serde_json::to_value(&discovered).unwrap_or(serde_json::Value::Null);
-                obj.insert("workspace_skills".to_owned(), discovered_val.clone());
-                obj.insert("suggested_skills".to_owned(), discovered_val);
+        if let Some(obj) = extra.as_object_mut() {
+            if allow_workspace_selection {
+                obj.insert(
+                    "workspace_skill_names".to_owned(),
+                    serde_json::json!(workspace_skill_names),
+                );
+            }
+            // Discovery metadata is informational, never an activation input.
+            obj.remove("workspace_skills");
+            obj.remove("suggested_skills");
+            if !discovered.is_empty() {
+                let discovered = serde_json::json!(discovered);
+                obj.insert("workspace_skills".to_owned(), discovered.clone());
+                obj.insert("suggested_skills".to_owned(), discovered);
             }
         }
 
@@ -2649,7 +2689,12 @@ impl ConversationService {
         let merged_extra = if let Some(new_extra) = &req.extra {
             let mut existing_extra: serde_json::Value =
                 serde_json::from_str(&existing.extra).unwrap_or_else(|_| serde_json::json!({}));
-            merge_json(&mut existing_extra, new_extra);
+            let mut new_extra = new_extra.clone();
+            if let Some(obj) = new_extra.as_object_mut() {
+                obj.remove("workspace_skill_names");
+                obj.remove("selected_workspace_skill_names");
+            }
+            merge_json(&mut existing_extra, &new_extra);
             strip_request_owner_user_id(&mut existing_extra);
             if existing_type == AgentType::Aionrs
                 && let Some(obj) = existing_extra.as_object_mut()
@@ -2659,6 +2704,21 @@ impl ConversationService {
             }
             if new_extra.get("workspace").is_some() {
                 normalize_workspace_extra(&mut existing_extra)?;
+                let previous: serde_json::Value = serde_json::from_str(&existing.extra).unwrap_or_default();
+                if previous.get("workspace") != existing_extra.get("workspace")
+                    && let Some(names) = existing_extra
+                        .get("workspace_skill_names")
+                        .and_then(|value| serde_json::from_value::<Vec<String>>(value.clone()).ok())
+                {
+                    if let Some(skills) = existing_extra.get_mut("skills").and_then(|value| value.as_array_mut()) {
+                        skills.retain(|skill| {
+                            !skill
+                                .as_str()
+                                .is_some_and(|name| names.iter().any(|selected| selected == name))
+                        });
+                    }
+                    existing_extra["workspace_skill_names"] = serde_json::json!([]);
+                }
             }
             Some(
                 serde_json::to_string(&existing_extra)
@@ -3037,7 +3097,7 @@ impl ConversationService {
         user_id: &str,
         req: CloneConversationRequest,
     ) -> Result<ConversationResponse, ConversationError> {
-        self.create(user_id, req.conversation).await
+        self.create_inner(user_id, req.conversation, false).await
     }
 
     /// Fork a conversation at a message (inclusive) into a NEW conversation.
@@ -5131,10 +5191,42 @@ impl ConversationService {
                 // rejected explicitly so the UI never persists a selection the
                 // runtime cannot honor.
                 let workspace_path = extra.get("workspace").and_then(|v| v.as_str()).map(Path::new);
-                let resolved = self
-                    .skill_resolver
-                    .resolve_skills_for_user_with_workspace(user_id, names, workspace_path)
-                    .await;
+                let resolved = if let Some(snapshot) = extra.get("workspace_skill_names") {
+                    // Keep the source of retained names; only newly added names
+                    // use the in-chat picker’s existing workspace precedence.
+                    let previous = extra.get("skills").and_then(|value| value.as_array());
+                    let mut selected = serde_json::from_value::<Vec<String>>(snapshot.clone()).unwrap_or_default();
+                    selected.retain(|name| names.contains(name));
+                    if let Some(workspace) = workspace_path {
+                        let new_names: Vec<_> = names
+                            .iter()
+                            .filter(|name| {
+                                !previous.is_some_and(|previous| {
+                                    previous.iter().any(|value| value.as_str() == Some(name.as_str()))
+                                })
+                            })
+                            .cloned()
+                            .collect();
+                        if !new_names.is_empty() {
+                            let catalog = aionui_extension::scan_workspace_skills(workspace).await;
+                            selected.extend(
+                                aionui_extension::skill_service::select_workspace_skills(&catalog, &new_names)
+                                    .into_iter()
+                                    .map(|skill| skill.name),
+                            );
+                        }
+                    }
+                    let resolved = self
+                        .skill_resolver
+                        .resolve_skill_snapshot(user_id, names, workspace_path, &selected)
+                        .await;
+                    extra["workspace_skill_names"] = serde_json::json!(selected);
+                    resolved
+                } else {
+                    self.skill_resolver
+                        .resolve_skills_for_user_with_workspace(user_id, names, workspace_path)
+                        .await
+                };
                 let resolved_names: std::collections::HashSet<&str> =
                     resolved.iter().map(|skill| skill.name.as_str()).collect();
                 let unknown: Vec<String> = names
@@ -5688,14 +5780,16 @@ impl ConversationService {
     /// vendor's declared delivery mode.
     pub(crate) async fn ensure_session_skill_view(&self, context: &AgentSessionContext) {
         let skill_names = context_skill_names(context);
-        if skill_names.is_empty() {
-            return;
-        }
-        let resolved = self
-            .skill_resolver
-            .resolve_skills_for_user(&context.conversation.user_id, &skill_names)
-            .await;
-        if resolved.is_empty() {
+        let user_id = &context.conversation.user_id;
+        let resolved = match context.workspace_skill_names() {
+            Some(names) => {
+                self.skill_resolver
+                    .resolve_skill_snapshot(user_id, &skill_names, Some(Path::new(&context.workspace.path)), names)
+                    .await
+            }
+            None => self.skill_resolver.resolve_skills_for_user(user_id, &skill_names).await,
+        };
+        if resolved.is_empty() && context.workspace_skill_names().is_none() {
             return;
         }
         self.skill_resolver

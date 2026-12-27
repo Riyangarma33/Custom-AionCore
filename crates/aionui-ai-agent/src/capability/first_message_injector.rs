@@ -19,6 +19,7 @@ pub struct InjectionConfig<'a> {
     pub preset_context: Option<&'a str>,
     /// Resolved skill names (snapshot from `conversation.extra.skills`).
     pub skills: &'a [String],
+    pub workspace_skills: Option<(&'a std::path::Path, &'a [String])>,
     /// How this vendor receives skills.
     ///
     /// This replaced a `native_skill_support: bool` derived from
@@ -50,7 +51,14 @@ pub async fn inject_first_message_prefix(
         };
     }
 
-    let skills = manager.discover_by_names_for_user(config.user_id, config.skills).await;
+    let skills = manager
+        .discover_skill_snapshot(
+            config.user_id,
+            config.skills,
+            config.workspace_skills.map(|(path, _)| path),
+            config.workspace_skills.map(|(_, names)| names),
+        )
+        .await;
     let has_context = config.preset_context.is_some_and(|s| !s.is_empty());
     if skills.is_empty() && !has_context {
         return content.to_string();
@@ -140,6 +148,7 @@ mod tests {
                 user_id: "system_default_user",
                 preset_context: Some("Custom rule"),
                 skills: &["cron".to_owned()],
+                workspace_skills: None,
                 delivery_mode: SkillDeliveryMode::Protocol,
             },
         )
@@ -168,6 +177,7 @@ mod tests {
                 user_id: "system_default_user",
                 preset_context: None,
                 skills: &["cron".to_owned()],
+                workspace_skills: None,
                 delivery_mode: SkillDeliveryMode::Injected,
             },
         )
@@ -192,6 +202,7 @@ mod tests {
                 user_id: "system_default_user",
                 preset_context: Some("Rule 1."),
                 skills: &["cron".to_owned()],
+                workspace_skills: None,
                 delivery_mode: SkillDeliveryMode::Injected,
             },
         )
@@ -223,6 +234,7 @@ mod tests {
                     user_id: "system_default_user",
                     preset_context: None,
                     skills: &[],
+                    workspace_skills: None,
                     delivery_mode: SkillDeliveryMode::Injected,
                 },
             )
@@ -243,6 +255,7 @@ mod tests {
                 user_id: "system_default_user",
                 preset_context: Some("Be concise."),
                 skills: &[],
+                workspace_skills: None,
                 delivery_mode: SkillDeliveryMode::Argv,
             },
         )
@@ -265,6 +278,7 @@ mod tests {
                 user_id: "system_default_user",
                 preset_context: None,
                 skills: &[],
+                workspace_skills: None,
                 delivery_mode: SkillDeliveryMode::Argv,
             },
         )
@@ -285,6 +299,7 @@ mod tests {
                 user_id: "system_default_user",
                 preset_context: None,
                 skills: &[],
+                workspace_skills: None,
                 delivery_mode: SkillDeliveryMode::Injected,
             },
         )
@@ -305,6 +320,7 @@ mod tests {
                 user_id: "system_default_user",
                 preset_context: Some("Rule 1."),
                 skills: &[],
+                workspace_skills: None,
                 delivery_mode: SkillDeliveryMode::Injected,
             },
         )
@@ -342,6 +358,7 @@ mod tests {
                 user_id: "system_default_user",
                 preset_context: None,
                 skills: &["cron".to_owned()],
+                workspace_skills: None,
                 delivery_mode: SkillDeliveryMode::Injected,
             },
         )
@@ -364,6 +381,7 @@ mod tests {
                 user_id: "system_default_user",
                 preset_context: Some("Custom rule"),
                 skills: &["cron".to_owned()],
+                workspace_skills: None,
                 delivery_mode: SkillDeliveryMode::Argv,
             },
         )

@@ -40,6 +40,8 @@ const VIEW_ROOT_DIR_NAME: &str = "session-skills";
 const SKILLS_SUBDIR: &str = "skills";
 const PLUGIN_MANIFEST_DIR: &str = ".claude-plugin";
 const PLUGIN_MANIFEST_FILE: &str = "plugin.json";
+const AIONRS_ROOT_DIR_NAME: &str = "aionrs-root";
+const AIONRS_PROJECT_DIR: &str = ".aionrs";
 
 /// The plugin name.
 ///
@@ -78,6 +80,107 @@ pub fn view_dir(data_dir: &Path, user_id: &str, conversation_id: &str) -> Result
 /// expects — as opposed to [`view_dir`], the plugin root claude wants.
 pub fn view_skills_dir(data_dir: &Path, user_id: &str, conversation_id: &str) -> Result<PathBuf, ExtensionError> {
     Ok(view_dir(data_dir, user_id, conversation_id)?.join(SKILLS_SUBDIR))
+}
+
+/// The project root handed to the embedded Aion SDK's isolated skill loader.
+///
+/// It lives INSIDE the session view, so [`remove_view`] and
+/// [`cleanup_orphan_views`] reap it together with the view and no second
+/// lifecycle exists. Its path is stable across runtime rebuilds on purpose:
+/// the SDK reports every skill's base directory under it, and the model reuses
+/// those paths from conversation history to read the skill's `references/` and
+/// `scripts/`. A per-build random path went stale on the next rebuild.
+pub fn aionrs_skill_root(data_dir: &Path, user_id: &str, conversation_id: &str) -> Result<PathBuf, ExtensionError> {
+    Ok(view_dir(data_dir, user_id, conversation_id)?.join(AIONRS_ROOT_DIR_NAME))
+}
+
+/// Rebuild the SDK root so `{root}/.aionrs/skills` matches `skills` EXACTLY and
+/// return the root. Idempotent: an unchanged snapshot touches nothing, so a
+/// repeated runtime build never empties a directory the model may be reading.
+///
+/// An empty `skills` still yields a real, empty skills directory, so callers
+/// never receive a dangling path. Isolation itself does not depend on it: the
+/// SDK enables it through its builder flag and skips a missing directory
+/// (`aion-agent` `bootstrap.rs:151-154,283-285`, `aion-skills` `loader.rs:52-65`
+/// and `paths.rs:43-49`, rev f711174).
+pub async fn rebuild_aionrs_skill_root(
+    data_dir: &Path,
+    user_id: &str,
+    conversation_id: &str,
+    skills: &[ResolvedAgentSkill],
+) -> Result<PathBuf, ExtensionError> {
+    let root = aionrs_skill_root(data_dir, user_id, conversation_id)?;
+    let skills_dir = root.join(AIONRS_PROJECT_DIR).join(SKILLS_SUBDIR);
+    for skill in skills {
+        validate_segment(&skill.name, "skill name")?;
+    }
+
+    // Same per-conversation lock as `rebuild_view`: a first turn builds the
+    // runtime from several paths at once.
+    let lock = view_lock(user_id, conversation_id);
+    let _serialized = lock.lock().await;
+
+    // Create the directory before comparing: an empty selection on a fresh
+    // conversation would otherwise match "nothing linked" and return early,
+    // leaving the root path pointing at nothing.
+    tokio::fs::create_dir_all(&skills_dir).await?;
+
+    let mut linkable = Vec::with_capacity(skills.len());
+    for skill in skills {
+        if tokio::fs::try_exists(&skill.source_path).await.unwrap_or(false) {
+            linkable.push(skill);
+        } else {
+            warn!(
+                skill = %skill.name,
+                conversation_id = %conversation_id,
+                "skill_view: source directory missing; leaving it out of the SDK skill root"
+            );
+        }
+    }
+    let desired: HashSet<String> = linkable.iter().map(|skill| skill.name.clone()).collect();
+
+    let mut unchanged = existing_link_names(&skills_dir).await == desired;
+    if unchanged {
+        for skill in &linkable {
+            if tokio::fs::read_link(skills_dir.join(&skill.name)).await.ok().as_ref() != Some(&skill.source_path) {
+                unchanged = false;
+                break;
+            }
+        }
+    }
+    if unchanged {
+        debug!(conversation_id = %conversation_id, skills = desired.len(), "skill_view: SDK skill root already matches the snapshot");
+        return Ok(root);
+    }
+
+    // Holds only our own symlinks, so wiping removes links, never skill sources.
+    match tokio::fs::remove_dir_all(&skills_dir).await {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(ExtensionError::Io(e)),
+    }
+    tokio::fs::create_dir_all(&skills_dir).await?;
+
+    let mut created = 0usize;
+    for skill in &linkable {
+        match create_symlink(&skill.source_path, &skills_dir.join(&skill.name)).await {
+            Ok(()) => created += 1,
+            Err(e) => warn!(
+                skill = %skill.name,
+                conversation_id = %conversation_id,
+                error = %e,
+                "skill_view: failed to link skill into the SDK skill root"
+            ),
+        }
+    }
+    info!(
+        user_id = %user_id,
+        conversation_id = %conversation_id,
+        skills = created,
+        requested = skills.len(),
+        "skill_view: rebuilt SDK skill root"
+    );
+    Ok(root)
 }
 
 fn plugin_manifest_body() -> String {
@@ -175,7 +278,16 @@ pub async fn rebuild_view(
     // one just linked -- and skipping them is not merely an optimization: a wipe
     // and relink would briefly empty a directory a CLI may be reading, and would
     // re-derive an "added" count against a snapshot of our own making.
-    if previously_linked == desired {
+    let mut same_sources = previously_linked == desired;
+    if same_sources {
+        for skill in &linkable {
+            if tokio::fs::read_link(skills_dir.join(&skill.name)).await.ok().as_ref() != Some(&skill.source_path) {
+                same_sources = false;
+                break;
+            }
+        }
+    }
+    if same_sources {
         debug!(
             user_id = %user_id,
             conversation_id = %conversation_id,
@@ -653,5 +765,141 @@ mod tests {
             HashSet::from(["alpha".to_owned()]),
             "a dropped skill must actually disappear"
         );
+    }
+
+    #[test]
+    fn the_sdk_root_lives_inside_the_session_view() {
+        let root = aionrs_skill_root(Path::new("/data"), "user_a", "conv_1").unwrap();
+        assert_eq!(root, Path::new("/data/session-skills/user_a/conv_1/aionrs-root"));
+        for bad in ["..", "a/b", "", "."] {
+            assert!(aionrs_skill_root(Path::new("/data"), "user_a", bad).is_err());
+        }
+    }
+
+    /// The path the model saw in an earlier turn must keep resolving after the
+    /// runtime is rebuilt, which is the defect a per-build random root caused.
+    #[tokio::test]
+    async fn the_sdk_root_path_is_stable_across_rebuilds() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sources = tmp.path().join("sources");
+        let data_dir = tmp.path().join("data");
+        let skills = vec![write_source_skill(&sources, "alpha")];
+
+        let first = rebuild_aionrs_skill_root(&data_dir, "user_a", "conv_1", &skills)
+            .await
+            .unwrap();
+        let second = rebuild_aionrs_skill_root(&data_dir, "user_a", "conv_1", &skills)
+            .await
+            .unwrap();
+        assert_eq!(first, second);
+        let note = first.join(".aionrs/skills/alpha/references/notes.md");
+        assert_eq!(std::fs::read_to_string(note).unwrap(), "REFTOKEN");
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_sdk_root_is_left_untouched_and_a_changed_one_is_exact() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sources = tmp.path().join("sources");
+        let data_dir = tmp.path().join("data");
+        let skills = vec![
+            write_source_skill(&sources, "alpha"),
+            write_source_skill(&sources, "beta"),
+        ];
+
+        let root = rebuild_aionrs_skill_root(&data_dir, "user_a", "conv_1", &skills)
+            .await
+            .unwrap();
+        let skills_dir = root.join(".aionrs").join(SKILLS_SUBDIR);
+        let before = std::fs::symlink_metadata(skills_dir.join("alpha"))
+            .unwrap()
+            .modified()
+            .ok();
+        rebuild_aionrs_skill_root(&data_dir, "user_a", "conv_1", &skills)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::symlink_metadata(skills_dir.join("alpha"))
+                .unwrap()
+                .modified()
+                .ok(),
+            before,
+            "an unchanged rebuild must not replace the links"
+        );
+
+        rebuild_aionrs_skill_root(&data_dir, "user_a", "conv_1", &skills[..1])
+            .await
+            .unwrap();
+        assert_eq!(
+            existing_link_names(&skills_dir).await,
+            HashSet::from(["alpha".to_owned()]),
+            "a skill dropped from the snapshot must disappear"
+        );
+    }
+
+    /// An empty selection still needs the (empty) skills directory: the SDK only
+    /// switches to isolated discovery when it exists.
+    #[tokio::test]
+    async fn an_empty_selection_still_creates_the_empty_skills_directory() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let data_dir = tmp.path().join("data");
+        let root = rebuild_aionrs_skill_root(&data_dir, "user_a", "conv_1", &[])
+            .await
+            .unwrap();
+        assert!(root.join(".aionrs").join(SKILLS_SUBDIR).is_dir());
+        assert!(
+            existing_link_names(&root.join(".aionrs").join(SKILLS_SUBDIR))
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_sdk_root_is_removed_with_the_view_and_never_touches_sources() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sources = tmp.path().join("sources");
+        let data_dir = tmp.path().join("data");
+        let alpha = write_source_skill(&sources, "alpha");
+        let root = rebuild_aionrs_skill_root(&data_dir, "user_a", "conv_1", std::slice::from_ref(&alpha))
+            .await
+            .unwrap();
+
+        assert!(remove_view(&data_dir, "user_a", "conv_1").await.unwrap());
+        assert!(!root.exists());
+        assert!(alpha.source_path.join("references").join("notes.md").is_file());
+    }
+
+    #[tokio::test]
+    async fn orphan_cleanup_reaps_the_sdk_root_of_a_deleted_conversation() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sources = tmp.path().join("sources");
+        let data_dir = tmp.path().join("data");
+        let alpha = write_source_skill(&sources, "alpha");
+        let live_root = rebuild_aionrs_skill_root(&data_dir, "user_a", "live", std::slice::from_ref(&alpha))
+            .await
+            .unwrap();
+        let dead_root = rebuild_aionrs_skill_root(&data_dir, "user_a", "dead", std::slice::from_ref(&alpha))
+            .await
+            .unwrap();
+
+        let live: HashSet<(String, String)> = [("user_a".to_owned(), "live".to_owned())].into_iter().collect();
+        assert_eq!(cleanup_orphan_views(&data_dir, &live).await.unwrap(), 1);
+        assert!(live_root.is_dir());
+        assert!(!dead_root.exists());
+    }
+
+    #[tokio::test]
+    async fn a_traversal_shaped_skill_name_is_refused_before_anything_is_written() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let data_dir = tmp.path().join("data");
+        let bad = ResolvedAgentSkill {
+            name: "../escape".to_owned(),
+            source_path: tmp.path().to_path_buf(),
+        };
+        assert!(
+            rebuild_aionrs_skill_root(&data_dir, "user_a", "conv_1", &[bad])
+                .await
+                .is_err()
+        );
+        assert!(!view_dir(&data_dir, "user_a", "conv_1").unwrap().exists());
     }
 }

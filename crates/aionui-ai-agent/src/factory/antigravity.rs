@@ -127,7 +127,8 @@ pub(super) async fn build(
         deps.as_ref(),
         &ctx.user_id,
         &ctx.conversation_id,
-        &config.skills,
+        &config,
+        &ctx.workspace,
         &meta,
     )
     .await;
@@ -137,7 +138,8 @@ pub(super) async fn build(
         deps.as_ref(),
         &ctx.user_id,
         config.preset_context.as_deref(),
-        &config.skills,
+        &config,
+        &ctx.workspace,
         &delivery.plan.mode,
     )
     .await;

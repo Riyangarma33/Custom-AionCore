@@ -26,6 +26,9 @@ pub enum ConversationError {
     #[error("Bad request: {reason}")]
     BadRequest { reason: String },
 
+    #[error("Selected workspace skills are no longer available. Review the workspace skills and try again: {}", names.join(", "))]
+    WorkspaceSkillSelectionStale { names: Vec<String> },
+
     #[error("Conversation is busy: {reason}")]
     Busy { reason: String },
 
@@ -111,6 +114,7 @@ impl ConversationError {
             Self::ActiveAgentNotFound { .. } => AgentError::not_found("No active agent for this conversation"),
             Self::Archived { reason, .. } => AgentError::conversation_archived(reason.clone()),
             Self::BadRequest { reason } => AgentError::bad_request(reason.clone()),
+            Self::WorkspaceSkillSelectionStale { .. } => AgentError::bad_request(self.to_string()),
             Self::Busy { reason } => AgentError::conflict(reason.clone()),
             Self::Forbidden { reason } => AgentError::forbidden(reason.clone()),
             Self::NotFoundReason { reason } => AgentError::not_found(reason.clone()),
@@ -147,6 +151,7 @@ impl ConversationError {
             | Self::ActiveAgentNotFound { .. }
             | Self::NotFoundReason { .. } => "NOT_FOUND",
             Self::BadRequest { .. } => "BAD_REQUEST",
+            Self::WorkspaceSkillSelectionStale { .. } => "WORKSPACE_SKILL_SELECTION_STALE",
             Self::Unauthorized { .. } => "UNAUTHORIZED",
             Self::Forbidden { .. } => "FORBIDDEN",
             Self::Busy { .. } => "CONFLICT",

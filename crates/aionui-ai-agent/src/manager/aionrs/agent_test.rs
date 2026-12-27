@@ -44,6 +44,173 @@ fn make_test_config() -> AionrsResolvedConfig {
     }
 }
 
+#[tokio::test]
+async fn native_skill_tool_uses_the_conversation_snapshot() {
+    use crate::capability::skill_manager::AcpSkillManager;
+    use crate::factory::aionrs::prepare_isolated_skill_root;
+    use aionui_extension::SkillPaths;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let workspace = tmp.path().join("actual-project");
+    let write_skill = |dir: PathBuf, name: &str, body: &str| {
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Test skill\n---\n{body}"),
+        )
+        .unwrap();
+    };
+    write_skill(
+        workspace.join(".aionrs/skills/shared-39f"),
+        "shared-39f",
+        "workspace body",
+    );
+    write_skill(
+        workspace.join(".aionrs/skills/unselected-39f"),
+        "unselected-39f",
+        "unselected body",
+    );
+    write_skill(
+        workspace.join(".claude/skills/checked-39f"),
+        "checked-39f",
+        "checked body",
+    );
+    let paths = SkillPaths {
+        data_dir: data_dir.clone(),
+        user_skills_dir: data_dir.join("skills"),
+        cron_skills_dir: data_dir.join("cron"),
+        builtin_skills_dir: data_dir.join("builtin-skills"),
+        builtin_rules_dir: data_dir.join("builtin-rules"),
+        assistant_rules_dir: data_dir.join("assistant-rules"),
+        assistant_skills_dir: data_dir.join("assistant-skills"),
+    };
+    write_skill(
+        paths.builtin_skills_dir.join("shared-39f"),
+        "shared-39f",
+        "builtin body",
+    );
+    let manager = AcpSkillManager::new(Arc::new(paths));
+    for (label, names, selected, expected) in [
+        ("empty", vec![], Some(vec![]), None),
+        ("global", vec!["shared-39f"], Some(vec![]), Some("builtin body")),
+        (
+            "checked",
+            vec!["shared-39f", "checked-39f"],
+            Some(vec!["shared-39f", "checked-39f"]),
+            Some("workspace body"),
+        ),
+        ("missing", vec!["shared-39f"], Some(vec!["shared-39f"]), None),
+        ("legacy", vec![], None, None),
+    ] {
+        if label == "missing" {
+            fs::remove_dir_all(workspace.join(".aionrs/skills/shared-39f")).unwrap();
+        }
+        let names: Vec<String> = names.into_iter().map(str::to_owned).collect();
+        let selected = selected.map(|values| values.into_iter().map(str::to_owned).collect::<Vec<_>>());
+        let root = prepare_isolated_skill_root(
+            &manager,
+            &data_dir,
+            "test-user",
+            label,
+            &workspace,
+            &names,
+            selected.as_deref(),
+        )
+        .await
+        .unwrap();
+        let root_path = root.clone();
+        let mut config = make_test_config();
+        config.session_directory = data_dir.join("sessions");
+        let agent = AionrsAgentManager::new_with_skill_root(
+            label.into(),
+            workspace.to_string_lossy().into_owned(),
+            config,
+            None,
+            root,
+        )
+        .await
+        .unwrap();
+        assert_eq!(agent.workspace(), workspace.to_str().unwrap());
+        {
+            let mut engine = agent.engine.lock().await;
+            assert_eq!(
+                engine.skill_names().iter().any(|name| name == "unselected-39f"),
+                label == "legacy"
+            );
+            let tool = engine
+                .registry_mut()
+                .get("Skill")
+                .expect("bootstrap must register the real SDK Skill tool");
+            let unchecked = tool.execute(serde_json::json!({"skill":"unselected-39f"})).await;
+            assert_eq!(unchecked.is_error, label != "legacy", "{label}");
+            let shared = tool.execute(serde_json::json!({"skill":"shared-39f"})).await;
+            if let Some(body) = expected {
+                assert!(
+                    !shared.is_error && shared.content.contains(body),
+                    "{label}: {}",
+                    shared.content
+                );
+            } else {
+                assert!(
+                    shared.is_error && shared.content.contains("not found"),
+                    "{label}: {}",
+                    shared.content
+                );
+            }
+            if label == "checked" {
+                let checked = tool.execute(serde_json::json!({"skill":"checked-39f"})).await;
+                assert!(!checked.is_error && checked.content.contains("checked body"));
+            }
+        }
+        if let Some(path) = root_path {
+            assert!(path.is_dir());
+            let link_targets: Vec<PathBuf> = fs::read_dir(path.join(".aionrs/skills"))
+                .unwrap()
+                .map(|entry| fs::read_link(entry.unwrap().path()).unwrap())
+                .collect();
+            let expected_links = match label {
+                "global" => 1,
+                "checked" => 2,
+                _ => 0,
+            };
+            assert_eq!(link_targets.len(), expected_links, "{label}: linked skills");
+
+            // The path the model saw must survive the agent: a rebuilt runtime
+            // reuses the same root, so base directories recorded in earlier turns
+            // keep resolving.
+            drop(agent);
+            assert!(path.is_dir(), "{label}: the root must outlive the agent");
+            let rebuilt = prepare_isolated_skill_root(
+                &manager,
+                &data_dir,
+                "test-user",
+                label,
+                &workspace,
+                &names,
+                selected.as_deref(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(rebuilt.as_deref(), Some(path.as_path()), "{label}: stable path");
+
+            // Removing the conversation's view deletes only links, never the
+            // project or built-in skill directories behind them.
+            aionui_extension::skill_view::remove_view(&data_dir, "test-user", label)
+                .await
+                .unwrap();
+            assert!(!path.exists(), "{label}: the root goes away with the view");
+            for target in link_targets {
+                assert!(
+                    target.join("SKILL.md").is_file(),
+                    "{label}: removing the view must not delete {}",
+                    target.display()
+                );
+            }
+        }
+    }
+}
+
 fn make_cli_args(project_dir: PathBuf, provider: &str, model: &str) -> CliArgs {
     CliArgs {
         provider: Some(provider.to_owned()),

@@ -120,3 +120,32 @@ async fn runtime_lists_and_reads_enabled_workspace_skills() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(err_body["error"]["code"], "skill_not_enabled");
 }
+
+#[tokio::test]
+async fn explicit_source_snapshot_prevents_workspace_shadowing_and_global_fallback() {
+    let h = TestHarness::new().await;
+    let global = h.seed_skill("shared");
+    let workspace = h.data_dir().join("project");
+    let local = workspace.join(".claude/skills/shared");
+    fs::create_dir_all(&local).unwrap();
+    fs::write(
+        local.join("SKILL.md"),
+        "---\nname: shared\ndescription: Project skill\n---\nProject body",
+    )
+    .unwrap();
+    let ws = workspace.to_str();
+    let first = h
+        .create_conversation_with_skill_sources("user_ws", &["shared"], ws, Some(&[]))
+        .await;
+    let opted_in = h
+        .create_conversation_with_skill_sources("user_ws", &["shared"], ws, Some(&["shared"]))
+        .await;
+    let url = "/api/runtime/skills/shared";
+    let global_response = h.get_json("user_ws", &first, url).await;
+    assert_eq!(global_response["data"]["path"], global.to_str().unwrap());
+    let local_response = h.get_json("user_ws", &opted_in, url).await;
+    assert_eq!(local_response["data"]["body"], "Project body");
+    fs::remove_dir_all(local).unwrap();
+    let (status, _) = h.get_raw("user_ws", &opted_in, url).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

@@ -33,6 +33,9 @@ impl From<ConversationError> for ApiError {
             }
             ConversationError::Archived { reason, .. } => ApiError::ConversationArchived(reason),
             ConversationError::BadRequest { reason } => ApiError::BadRequest(reason),
+            error @ ConversationError::WorkspaceSkillSelectionStale { .. } => {
+                ApiError::coded(StatusCode::CONFLICT, error.error_code(), error.to_string(), None)
+            }
             ConversationError::Busy { reason } if reason.starts_with("CROSS_ACCOUNT_REFERENCE:") => {
                 ApiError::coded(StatusCode::CONFLICT, "CROSS_ACCOUNT_REFERENCE", reason, None)
             }

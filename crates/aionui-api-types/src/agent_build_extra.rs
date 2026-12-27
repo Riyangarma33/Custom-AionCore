@@ -77,6 +77,9 @@ pub struct AcpBuildExtra {
     pub preset_context: Option<String>,
     #[serde(default)]
     pub skills: Vec<String>,
+    /// Explicit workspace sources for names in `skills`. Absent on legacy rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_skill_names: Option<Vec<String>>,
     #[serde(default)]
     pub preset_assistant_id: Option<String>,
     #[serde(default)]
@@ -112,6 +115,9 @@ pub struct AionrsBuildExtra {
     pub preset_rules: Option<String>,
     #[serde(default)]
     pub skills: Vec<String>,
+    /// Explicit workspace sources for names in `skills`. Absent on legacy rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_skill_names: Option<Vec<String>>,
     #[serde(default)]
     pub max_turns: Option<usize>,
     #[serde(default)]

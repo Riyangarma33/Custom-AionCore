@@ -1370,6 +1370,63 @@ pub async fn materialize_skills_for_agent_with_repo_for_user(
     Ok(resolved)
 }
 
+/// Resolve only selected workspace names from the bounded catalog. No global
+/// fallback: a missing project copy must not silently turn into a different skill.
+pub fn select_workspace_skills(catalog: &[ScannedSkill], names: &[String]) -> Vec<ResolvedAgentSkill> {
+    catalog
+        .iter()
+        .filter(|skill| {
+            names.contains(&skill.name)
+                && !skill.name.is_empty()
+                && skill.name != "."
+                && !skill.name.contains('/')
+                && !skill.name.contains('\\')
+                && !skill.name.contains("..")
+        })
+        .map(|skill| ResolvedAgentSkill {
+            name: skill.name.clone(),
+            source_path: PathBuf::from(&skill.path),
+        })
+        .collect()
+}
+
+/// Split a name-only conversation snapshot into its global and workspace lanes.
+/// `None` is legacy behavior; callers retain their pre-existing resolution path.
+pub fn split_skill_sources(names: &[String], workspace_names: &[String]) -> (Vec<String>, Vec<String>) {
+    names.iter().cloned().partition(|name| !workspace_names.contains(name))
+}
+
+/// Resolve a source-aware snapshot for the runtime CLI, without workspace
+/// shadowing of the global lane.
+pub async fn resolve_conversation_skills(
+    paths: &SkillPaths,
+    repo: &dyn ISkillRepository,
+    user_id: &str,
+    conversation_id: &str,
+    names: &[String],
+    workspace: Option<&Path>,
+    workspace_names: Option<&[String]>,
+) -> Result<Vec<ResolvedAgentSkill>, ExtensionError> {
+    let Some(workspace_names) = workspace_names else {
+        return materialize_skills_for_agent_with_repo_for_user(
+            paths,
+            repo,
+            user_id,
+            conversation_id,
+            names,
+            workspace,
+        )
+        .await;
+    };
+    let (global, local) = split_skill_sources(names, workspace_names);
+    let mut resolved =
+        materialize_skills_for_agent_with_repo_for_user(paths, repo, user_id, conversation_id, &global, None).await?;
+    if let Some(workspace) = workspace.filter(|_| !local.is_empty()) {
+        resolved.extend(select_workspace_skills(&scan_workspace_skills(workspace).await, &local));
+    }
+    Ok(resolved)
+}
+
 /// Strip a `SKILL.md`'s YAML frontmatter, returning just the body.
 ///
 /// Lives here rather than in a consumer because BOTH skill-delivery channels
@@ -1588,6 +1645,12 @@ pub async fn scan_workspace_skills_bounded(start_path: &Path, boundary_root: &Pa
 
                 for skill_dir in skill_dirs {
                     let manifest = skill_dir.join(SKILL_MANIFEST_FILE);
+                    // A bounded directory can still contain a manifest symlink to
+                    // a different project. Read only manifests inside the boundary.
+                    let manifest = match tokio::fs::canonicalize(&manifest).await {
+                        Ok(path) if path.starts_with(&canonical_boundary) && path.is_file() => path,
+                        _ => continue,
+                    };
                     let content = match tokio::fs::read_to_string(&manifest).await {
                         Ok(c) => c,
                         Err(e) => {

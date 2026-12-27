@@ -17,6 +17,12 @@ use tracing::{info, warn};
 
 use crate::error::SkillRuntimeError;
 
+struct ConversationSkillContext {
+    enabled: Vec<String>,
+    workspace: Option<PathBuf>,
+    workspace_names: Option<Vec<String>>,
+}
+
 pub struct SkillRuntimeService {
     conversation_repo: Arc<dyn IConversationRepository>,
     skill_paths: Arc<SkillPaths>,
@@ -41,7 +47,7 @@ impl SkillRuntimeService {
         &self,
         user_id: &str,
         conversation_id: &str,
-    ) -> Result<(Vec<String>, Option<PathBuf>), SkillRuntimeError> {
+    ) -> Result<ConversationSkillContext, SkillRuntimeError> {
         let row = self
             .conversation_repo
             .get(user_id, conversation_id)
@@ -56,7 +62,14 @@ impl SkillRuntimeService {
             .get("workspace")
             .and_then(|value| value.as_str())
             .map(PathBuf::from);
-        Ok((enabled, workspace))
+        let workspace_names = extra
+            .get("workspace_skill_names")
+            .map(|value| serde_json::from_value::<Vec<String>>(value.clone()).unwrap_or_default());
+        Ok(ConversationSkillContext {
+            enabled,
+            workspace,
+            workspace_names,
+        })
     }
 
     /// `skills list` — only what this conversation enabled.
@@ -71,18 +84,23 @@ impl SkillRuntimeService {
         user_id: &str,
         conversation_id: &str,
     ) -> Result<RuntimeSkillListResponse, SkillRuntimeError> {
-        let (enabled, workspace) = self.conversation_skill_context(user_id, conversation_id).await?;
+        let ConversationSkillContext {
+            enabled,
+            workspace,
+            workspace_names,
+        } = self.conversation_skill_context(user_id, conversation_id).await?;
         if enabled.is_empty() {
             return Ok(RuntimeSkillListResponse { skills: Vec::new() });
         }
 
-        let resolved = aionui_extension::materialize_skills_for_agent_with_repo_for_user(
+        let resolved = aionui_extension::skill_service::resolve_conversation_skills(
             &self.skill_paths,
             self.skill_repo.as_ref(),
             user_id,
             conversation_id,
             &enabled,
             workspace.as_deref(),
+            workspace_names.as_deref(),
         )
         .await
         .map_err(|e| SkillRuntimeError::ReadFailed { reason: e.to_string() })?;
@@ -131,7 +149,11 @@ impl SkillRuntimeService {
         conversation_id: &str,
         name: &str,
     ) -> Result<PathBuf, SkillRuntimeError> {
-        let (enabled, workspace) = self.conversation_skill_context(user_id, conversation_id).await?;
+        let ConversationSkillContext {
+            enabled,
+            workspace,
+            workspace_names,
+        } = self.conversation_skill_context(user_id, conversation_id).await?;
 
         if !enabled.iter().any(|candidate| candidate == name) {
             warn!(
@@ -145,13 +167,14 @@ impl SkillRuntimeService {
 
         // Same resolution the view directory uses, and scoped to this user, so a
         // same-named skill owned by another user cannot resolve here.
-        let resolved = aionui_extension::materialize_skills_for_agent_with_repo_for_user(
+        let resolved = aionui_extension::skill_service::resolve_conversation_skills(
             &self.skill_paths,
             self.skill_repo.as_ref(),
             user_id,
             conversation_id,
             std::slice::from_ref(&name.to_owned()),
             workspace.as_deref(),
+            workspace_names.as_deref(),
         )
         .await
         .map_err(|e| SkillRuntimeError::ReadFailed { reason: e.to_string() })?;

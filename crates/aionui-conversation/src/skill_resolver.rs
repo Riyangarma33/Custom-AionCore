@@ -53,6 +53,26 @@ pub trait SkillResolver: Send + Sync {
         self.resolve_skills_for_user(user_id, names).await
     }
 
+    /// Resolve the two source lanes of a new conversation without fallback between them.
+    async fn resolve_skill_snapshot(
+        &self,
+        user_id: &str,
+        names: &[String],
+        workspace: Option<&Path>,
+        workspace_names: &[String],
+    ) -> Vec<ResolvedAgentSkill> {
+        use aionui_extension::skill_service::{select_workspace_skills, split_skill_sources};
+        let (global, local) = split_skill_sources(names, workspace_names);
+        let mut resolved = self.resolve_skills_for_user(user_id, &global).await;
+        if let Some(workspace) = workspace.filter(|_| !local.is_empty()) {
+            resolved.extend(select_workspace_skills(
+                &aionui_extension::scan_workspace_skills(workspace).await,
+                &local,
+            ));
+        }
+        resolved
+    }
+
     /// Load full skill bodies for prompt-protocol agents that request
     /// `[LOAD_SKILL: name]` in their response.
     async fn load_skill_bodies(&self, names: &[String]) -> Vec<LoadedAgentSkill> {
@@ -113,7 +133,7 @@ impl ExtensionSkillResolver {
     }
 }
 
-async fn load_resolved_skill_bodies(skills: &[ResolvedAgentSkill]) -> Vec<LoadedAgentSkill> {
+pub(crate) async fn load_resolved_skill_bodies(skills: &[ResolvedAgentSkill]) -> Vec<LoadedAgentSkill> {
     let mut loaded = Vec::new();
     for skill in skills {
         let skill_file = skill.source_path.join("SKILL.md");

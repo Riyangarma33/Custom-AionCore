@@ -1,11 +1,11 @@
-//! Integration test for Phase 3.9c & 3.9e: Conversation Lifecycle Workspace Skill Discovery & Slash Commands.
+//! Integration tests for workspace skill discovery, explicit selection, and slash commands.
 
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
 use aionui_ai_agent::{AgentError, IWorkerTaskManager};
-use aionui_api_types::{CreateConversationRequest, UpdateConversationRuntimeBindingsRequest};
+use aionui_api_types::{CloneConversationRequest, CreateConversationRequest, UpdateConversationRuntimeBindingsRequest};
 use aionui_common::{AgentKillReason, TimestampMs};
 use aionui_conversation::ConversationService;
 use aionui_conversation::skill_resolver::ExtensionSkillResolver;
@@ -89,7 +89,7 @@ async fn test_conversation_creation_discovers_workspace_skills_without_auto_enab
     let repo = Arc::new(SqliteConversationRepository::new(db.pool().clone()));
     let skill_repo = Arc::new(SqliteSkillRepository::new(db.pool().clone()));
     let paths = make_paths(tmp.path());
-    let skill_resolver = Arc::new(ExtensionSkillResolver::new(paths, skill_repo));
+    let skill_resolver = Arc::new(ExtensionSkillResolver::new(paths.clone(), skill_repo));
 
     let broadcaster = Arc::new(TestBroadcaster);
     let agent_metadata_repo = Arc::new(SqliteAgentMetadataRepository::new(db.pool().clone()));
@@ -218,4 +218,89 @@ async fn test_conversation_creation_discovers_workspace_skills_without_auto_enab
         .find(|c| c.command == "ops-aws")
         .expect("ops-aws slash command must be present once enabled");
     assert_eq!(aws_cmd.description, "AWS Infrastructure Guardian");
+
+    // A preset/global skill with the same name does not opt into the project copy.
+    let builtin = paths.builtin_skills_dir.join("ops-aws");
+    fs::create_dir_all(&builtin).unwrap();
+    fs::write(
+        builtin.join("SKILL.md"),
+        "---\nname: ops-aws\ndescription: Global AWS skill\n---\nGlobal body",
+    )
+    .unwrap();
+    let mut draft = json!({
+        "type": "aionrs",
+        "extra": { "workspace": ws, "preset_enabled_skills": ["ops-aws"] }
+    });
+    let sources = |id: &str| aionui_extension::skill_view::view_skills_dir(tmp.path(), "user_test", id).unwrap();
+    for selection in [None, Some(json!([])), Some(json!(["ops-aws", "ops-aws"]))] {
+        let checked = selection.as_ref().is_some_and(|value| *value != json!([]));
+        let mut draft = draft.clone();
+        if let Some(selection) = selection {
+            draft["extra"]["selected_workspace_skill_names"] = selection;
+        }
+        let created = svc
+            .create("user_test", serde_json::from_value(draft).unwrap())
+            .await
+            .unwrap();
+        assert!(created.extra.get("selected_workspace_skill_names").is_none());
+        assert_eq!(
+            created.extra["workspace_skill_names"],
+            if checked { json!(["ops-aws"]) } else { json!([]) }
+        );
+        assert_eq!(
+            fs::canonicalize(sources(&created.id).join("ops-aws")).unwrap(),
+            fs::canonicalize(if checked { &skill_dir } else { &builtin }).unwrap()
+        );
+        let commands = svc.get_slash_commands("user_test", &created.id).await.unwrap();
+        let command = commands.iter().find(|cmd| cmd.command == "ops-aws").unwrap();
+        assert_eq!(
+            command.description,
+            if checked {
+                "AWS Infrastructure Guardian"
+            } else {
+                "Global AWS skill"
+            }
+        );
+    }
+
+    // Reject an invalid snapshot rather than silently treating it as an empty selection.
+    let mut malformed = draft.clone();
+    malformed["extra"]["selected_workspace_skill_names"] = json!("ops-aws");
+    assert!(matches!(
+        svc.create("user_test", serde_json::from_value(malformed).unwrap()).await,
+        Err(aionui_conversation::ConversationError::BadRequest { reason })
+            if reason == "selected_workspace_skill_names must be an array of names"
+    ));
+
+    // Selecting an existing global name is stale if its workspace copy disappeared.
+    draft["extra"]["selected_workspace_skill_names"] = json!(["ops-aws"]);
+    fs::rename(&skill_dir, tmp.path().join("removed-skill")).unwrap();
+    assert!(
+        matches!(svc.create("user_test", serde_json::from_value(draft.clone()).unwrap()).await,
+        Err(aionui_conversation::ConversationError::WorkspaceSkillSelectionStale { names }) if names == ["ops-aws"])
+    );
+    fs::rename(tmp.path().join("removed-skill"), &skill_dir).unwrap();
+
+    // Clone must ignore the create-only field, including when the catalog matches.
+    let cloned = svc
+        .clone_create(
+            "user_test",
+            CloneConversationRequest {
+                conversation: serde_json::from_value(draft.clone()).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(cloned.extra.get("workspace_skill_names").is_none());
+    assert!(cloned.extra.get("selected_workspace_skill_names").is_none());
+    assert_eq!(
+        fs::canonicalize(sources(&cloned.id).join("ops-aws")).unwrap(),
+        fs::canonicalize(&builtin).unwrap()
+    );
+
+    draft["extra"].as_object_mut().unwrap().remove("workspace");
+    assert!(matches!(
+        svc.create("user_test", serde_json::from_value(draft).unwrap()).await,
+        Err(aionui_conversation::ConversationError::WorkspaceSkillSelectionStale { .. })
+    ));
 }

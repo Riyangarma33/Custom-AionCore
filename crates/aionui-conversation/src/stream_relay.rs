@@ -167,6 +167,7 @@ pub struct StreamRelay {
     broadcaster: Arc<dyn EventBroadcaster>,
     skill_resolver: Option<Arc<dyn SkillResolver>>,
     allowed_skill_names: Vec<String>,
+    workspace_skill_snapshot: Option<(String, Vec<String>)>,
     runtime_state: Option<Arc<ConversationRuntimeStateService>>,
     persistence: Option<RuntimePersistenceCoordinator>,
     adapter: StreamPersistenceAdapter,
@@ -200,6 +201,7 @@ impl StreamRelay {
             broadcaster,
             skill_resolver: None,
             allowed_skill_names: Vec::new(),
+            workspace_skill_snapshot: None,
             runtime_state: None,
             persistence: None,
             adapter,
@@ -221,6 +223,11 @@ impl StreamRelay {
 
     pub fn with_allowed_skill_names(mut self, skill_names: Vec<String>) -> Self {
         self.allowed_skill_names = skill_names;
+        self
+    }
+
+    pub(crate) fn with_workspace_skill_snapshot(mut self, workspace: &str, names: Option<&[String]>) -> Self {
+        self.workspace_skill_snapshot = names.map(|names| (workspace.to_owned(), names.to_vec()));
         self
     }
 
@@ -961,6 +968,7 @@ impl StreamRelay {
                 resolver: Arc::clone(resolver),
                 user_id: self.user_id.clone(),
                 allowed_skill_names: self.allowed_skill_names.clone(),
+                workspace_skill_snapshot: self.workspace_skill_snapshot.clone(),
             }) as Box<dyn ISkillLoadService>
         }));
 
@@ -1054,6 +1062,7 @@ struct SharedSkillResolver {
     resolver: Arc<dyn SkillResolver>,
     user_id: String,
     allowed_skill_names: Vec<String>,
+    workspace_skill_snapshot: Option<(String, Vec<String>)>,
 }
 
 #[async_trait::async_trait]
@@ -1067,7 +1076,15 @@ impl ISkillLoadService for SharedSkillResolver {
             .filter(|name| self.allowed_skill_names.iter().any(|allowed| allowed == *name))
             .cloned()
             .collect();
-        self.resolver.load_skill_bodies_for_user(&self.user_id, &filtered).await
+        if let Some((workspace, names)) = &self.workspace_skill_snapshot {
+            let resolved = self
+                .resolver
+                .resolve_skill_snapshot(&self.user_id, &filtered, Some(std::path::Path::new(workspace)), names)
+                .await;
+            crate::skill_resolver::load_resolved_skill_bodies(&resolved).await
+        } else {
+            self.resolver.load_skill_bodies_for_user(&self.user_id, &filtered).await
+        }
     }
 }
 
@@ -1155,6 +1172,7 @@ mod tests {
             resolver,
             user_id: "system_default_user".into(),
             allowed_skill_names: vec!["cron".into()],
+            workspace_skill_snapshot: None,
         };
 
         let loaded = loader.load_skill_bodies(&["cron".to_owned(), "pdf".to_owned()]).await;

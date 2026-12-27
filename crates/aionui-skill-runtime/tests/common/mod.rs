@@ -137,12 +137,26 @@ impl TestHarness {
         skills: &[&str],
         workspace: Option<&str>,
     ) -> String {
+        self.create_conversation_with_skill_sources(user_id, skills, workspace, None)
+            .await
+    }
+
+    pub async fn create_conversation_with_skill_sources(
+        &self,
+        user_id: &str,
+        skills: &[&str],
+        workspace: Option<&str>,
+        workspace_names: Option<&[&str]>,
+    ) -> String {
         self.ensure_user(user_id).await;
         let n = self.next_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let id = format!("conv_{user_id}_{n}");
         let mut extra = serde_json::json!({ "skills": skills, "backend": "claude" });
         if let Some(ws) = workspace {
             extra["workspace"] = serde_json::json!(ws);
+        }
+        if let Some(names) = workspace_names {
+            extra["workspace_skill_names"] = serde_json::json!(names);
         }
         let row = ConversationRow {
             id: id.clone(),

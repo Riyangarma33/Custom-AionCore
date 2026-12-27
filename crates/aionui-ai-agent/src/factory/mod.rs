@@ -125,10 +125,20 @@ pub(crate) async fn resolve_skill_delivery(
     deps: &AgentFactoryDeps,
     user_id: &str,
     conversation_id: &str,
-    skills: &[String],
+    config: &aionui_api_types::AcpBuildExtra,
+    workspace: &str,
     metadata: &aionui_api_types::AgentMetadata,
 ) -> ResolvedSkillDelivery {
-    let skill_dirs = deps.skill_manager.resolve_skill_dirs_for_user(user_id, skills).await;
+    let selected = config.workspace_skill_names.as_deref();
+    let skill_dirs = deps
+        .skill_manager
+        .resolve_skill_snapshot_dirs(
+            user_id,
+            &config.skills,
+            selected.map(|_| std::path::Path::new(workspace)),
+            selected,
+        )
+        .await;
 
     // A rejected id yields no view path. `plan_skill_delivery` then contributes
     // no plugin flag rather than a half-substituted one.
@@ -184,7 +194,8 @@ pub(crate) async fn compose_injected_prefix_for(
     deps: &AgentFactoryDeps,
     user_id: &str,
     preset_context: Option<&str>,
-    skills: &[String],
+    config: &aionui_api_types::AcpBuildExtra,
+    workspace: &str,
     mode: &aionui_api_types::SkillDeliveryMode,
 ) -> Option<String> {
     crate::capability::first_message_injector::compose_injected_prefix(
@@ -192,7 +203,11 @@ pub(crate) async fn compose_injected_prefix_for(
         crate::capability::first_message_injector::InjectionConfig {
             user_id,
             preset_context,
-            skills,
+            skills: &config.skills,
+            workspace_skills: config
+                .workspace_skill_names
+                .as_deref()
+                .map(|names| (std::path::Path::new(workspace), names)),
             delivery_mode: mode.clone(),
         },
     )

@@ -316,10 +316,20 @@ impl ConversationService {
 
             if !enabled_skills.is_empty() {
                 let workspace_path = extra.get("workspace").and_then(|v| v.as_str()).map(Path::new);
-                let resolved = self
-                    .skill_resolver()
-                    .resolve_skills_for_user_with_workspace(user_id, &enabled_skills, workspace_path)
-                    .await;
+                let resolver = self.skill_resolver();
+                let resolved = match extra.get("workspace_skill_names") {
+                    Some(value) => {
+                        let names = serde_json::from_value::<Vec<String>>(value.clone()).unwrap_or_default();
+                        resolver
+                            .resolve_skill_snapshot(user_id, &enabled_skills, workspace_path, &names)
+                            .await
+                    }
+                    None => {
+                        resolver
+                            .resolve_skills_for_user_with_workspace(user_id, &enabled_skills, workspace_path)
+                            .await
+                    }
+                };
 
                 let existing_commands: std::collections::HashSet<String> = commands
                     .iter()

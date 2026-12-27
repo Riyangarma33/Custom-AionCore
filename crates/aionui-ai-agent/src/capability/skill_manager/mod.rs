@@ -184,6 +184,16 @@ impl AcpSkillManager {
         names: &[String],
         workspace: Option<&Path>,
     ) -> Vec<SkillIndex> {
+        self.discover_skill_snapshot(user_id, names, workspace, None).await
+    }
+
+    pub async fn discover_skill_snapshot(
+        &self,
+        user_id: &str,
+        names: &[String],
+        workspace: Option<&Path>,
+        workspace_names: Option<&[String]>,
+    ) -> Vec<SkillIndex> {
         // Always reset state so repeated calls produce a deterministic cache.
         if names.is_empty() {
             let mut cache = self.cache.write().await;
@@ -200,9 +210,15 @@ impl AcpSkillManager {
             }
         };
 
-        if let Some(ws) = workspace {
+        if let Some(selected) = workspace_names {
+            items.retain(|item| !selected.contains(&item.name));
+        }
+        if let Some(ws) = workspace.filter(|_| workspace_names.is_none_or(|selected| !selected.is_empty())) {
             let ws_skills = aionui_extension::scan_workspace_skills(ws).await;
             for ws_skill in ws_skills {
+                if workspace_names.is_some_and(|selected| !selected.contains(&ws_skill.name)) {
+                    continue;
+                }
                 let manifest_path = Path::new(&ws_skill.path).join("SKILL.md");
                 let item = aionui_extension::SkillListItem {
                     name: ws_skill.name.clone(),
@@ -293,18 +309,29 @@ impl AcpSkillManager {
         names: &[String],
         workspace: Option<&Path>,
     ) -> Vec<aionui_session::SkillDirSpec> {
+        self.resolve_skill_snapshot_dirs(user_id, names, workspace, None).await
+    }
+
+    pub async fn resolve_skill_snapshot_dirs(
+        &self,
+        user_id: &str,
+        names: &[String],
+        workspace: Option<&Path>,
+        workspace_names: Option<&[String]>,
+    ) -> Vec<aionui_session::SkillDirSpec> {
         if names.is_empty() {
             return Vec::new();
         }
         let resolved = match &self.skill_repo {
             Some(repo) => {
-                aionui_extension::materialize_skills_for_agent_with_repo_for_user(
+                aionui_extension::skill_service::resolve_conversation_skills(
                     &self.paths,
                     repo.as_ref(),
                     user_id,
                     "skill-delivery",
                     names,
                     workspace,
+                    workspace_names,
                 )
                 .await
             }
@@ -316,7 +343,21 @@ impl AcpSkillManager {
                     "skill_repo not configured; resolving skill dirs without user scoping \
                      (must not happen in production)"
                 );
-                aionui_extension::materialize_skills_for_agent(&self.paths, "skill-delivery", names).await
+                if let Some(workspace_names) = workspace_names {
+                    use aionui_extension::skill_service::{select_workspace_skills, split_skill_sources};
+                    let (global, local) = split_skill_sources(names, workspace_names);
+                    let mut resolved =
+                        aionui_extension::materialize_skills_for_agent(&self.paths, "skill-delivery", &global).await;
+                    if let (Ok(resolved), Some(workspace)) = (&mut resolved, workspace.filter(|_| !local.is_empty())) {
+                        resolved.extend(select_workspace_skills(
+                            &aionui_extension::scan_workspace_skills(workspace).await,
+                            &local,
+                        ));
+                    }
+                    resolved
+                } else {
+                    aionui_extension::materialize_skills_for_agent(&self.paths, "skill-delivery", names).await
+                }
             }
         };
         match resolved {

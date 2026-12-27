@@ -227,6 +227,16 @@ impl AionrsAgentManager {
         config_extra: AionrsResolvedConfig,
         resume_session: Option<Session>,
     ) -> Result<Self, AgentError> {
+        Self::new_with_skill_root(conversation_id, workspace, config_extra, resume_session, None).await
+    }
+
+    pub(crate) async fn new_with_skill_root(
+        conversation_id: String,
+        workspace: String,
+        config_extra: AionrsResolvedConfig,
+        resume_session: Option<Session>,
+        isolated_skill_root: Option<PathBuf>,
+    ) -> Result<Self, AgentError> {
         let runtime = AgentRuntime::new(conversation_id.clone(), workspace.clone(), 128);
         let sink: Arc<dyn OutputSink> = Arc::new(BackendOutputSink::new(runtime.event_sender()));
         let runtime_env = config_extra.runtime_env.clone();
@@ -251,6 +261,10 @@ impl AionrsAgentManager {
         let provider_label = config.provider_label.clone();
 
         let mut bootstrap = AgentBootstrap::new(config, &workspace, sink).runtime_env(runtime_env);
+        if let Some(root) = isolated_skill_root {
+            bootstrap = bootstrap.isolated_skill_dirs(vec![root]);
+            debug!(conversation_id = %conversation_id, "Using conversation-scoped SDK skill discovery");
+        }
         if let Some(session) = resume_session {
             info!(
                 conversation_id = %conversation_id,

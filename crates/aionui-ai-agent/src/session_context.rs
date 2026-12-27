@@ -81,6 +81,14 @@ impl AgentSessionContext {
         &self.conversation.conversation_id
     }
 
+    pub fn workspace_skill_names(&self) -> Option<&[String]> {
+        match &self.kind {
+            AgentSessionKind::Acp(context) => context.config.workspace_skill_names.as_deref(),
+            AgentSessionKind::Aionrs(context) => context.config.workspace_skill_names.as_deref(),
+            AgentSessionKind::Antigravity(context) => context.config.workspace_skill_names.as_deref(),
+        }
+    }
+
     pub fn agent_type(&self) -> AgentType {
         self.conversation.agent_type
     }

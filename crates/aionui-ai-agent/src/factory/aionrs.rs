@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aion_agent::session::{ForkBoundary, Session, SessionManager};
@@ -13,6 +13,7 @@ use aionui_api_types::{
 use aionui_common::ProviderWithModel;
 use aionui_db::models::{McpServerRow, MessageRow};
 use aionui_db::{IConversationRepository, IMcpServerRepository};
+use aionui_extension::{ResolvedAgentSkill, skill_view::rebuild_aionrs_skill_root};
 use aionui_realtime::EventBroadcaster;
 use aionui_runtime::ensure_runtime_command_with_reporter;
 use serde_json::{Map, Value};
@@ -21,6 +22,7 @@ use tracing::{debug, info, warn};
 const SESSION_MAX_RETENTION: usize = 10_000;
 
 use crate::agent_task::AgentInstance;
+use crate::capability::skill_manager::AcpSkillManager;
 use crate::error::AgentError;
 use crate::factory::AgentFactoryDeps;
 use crate::factory::context::FactoryContext;
@@ -34,11 +36,12 @@ async fn skill_index_text(
     deps: &AgentFactoryDeps,
     user_id: &str,
     skills: &[String],
-    workspace: Option<&Path>,
+    workspace: &Path,
+    workspace_names: Option<&[String]>,
 ) -> String {
     let index = deps
         .skill_manager
-        .discover_by_names_for_user_with_workspace(user_id, skills, workspace)
+        .discover_skill_snapshot(user_id, skills, Some(workspace), workspace_names)
         .await;
     crate::capability::skill_manager::build_skills_index_text(&index)
 }
@@ -76,30 +79,20 @@ pub(super) async fn build(
         });
     }
 
-    // Fold the skills index into the system prompt.
-    //
-    // aionrs is a layer-2 vendor with no prompt pipeline: index injection has
-    // always lived in the ACP hook, which this factory never runs. Its skills
-    // reached it only through the workspace `.aionrs/skills` links that this
-    // refactor removes, so without this the backend would lose skills outright.
-    // `system_prompt` is its one always-present channel.
-    //
-    // Deliberately NOT routed through `resolve_skill_delivery` (unlike the ACP
-    // and Antigravity lanes), and it emits no "resolved delivery plan" anchor
-    // log. That is intentional, not an oversight: aionrs is an in-process agent
-    // compiled into aioncore, so it has neither a launch-argument channel (argv)
-    // nor a wire protocol (protocol) -- `system_prompt` injection is the only
-    // delivery it can physically perform. Its `skill_delivery` column therefore
-    // has no applicable value other than `injected` (its NULL default), so
-    // reading it would only ever fetch a metadata row and compute a plan this
-    // lane cannot use. If aionrs ever gains a real native skill channel (e.g.
-    // reading the session-skills view directory directly), that is a change in
-    // the aionrs crate itself, and this is where it would re-join the shared
-    // delivery decision.
+    // Keep the AionUi index for its helper CLI and text protocol. For source-aware
+    // conversations the embedded SDK also gets the same sources, but must not
+    // discover skills from the real workspace independently.
     let workspace_path = Path::new(&ctx.workspace);
     overrides.system_prompt = merge_skill_index_into_system_prompt(
         overrides.system_prompt.take(),
-        &skill_index_text(&deps, &ctx.user_id, &resolved_skills, Some(workspace_path)).await,
+        &skill_index_text(
+            &deps,
+            &ctx.user_id,
+            &resolved_skills,
+            workspace_path,
+            overrides.workspace_skill_names.as_deref(),
+        )
+        .await,
     );
 
     if let Some(spec_id) = overrides.active_spec_id.as_deref() {
@@ -281,8 +274,53 @@ pub(super) async fn build(
         }
     }
 
-    let agent = AionrsAgentManager::new(ctx.conversation_id, ctx.workspace, config, resume_session).await?;
+    let skill_root = prepare_isolated_skill_root(
+        &deps.skill_manager,
+        &deps.data_dir,
+        &ctx.user_id,
+        &ctx.conversation_id,
+        workspace_path,
+        &config.skills,
+        overrides.workspace_skill_names.as_deref(),
+    )
+    .await?;
+    let agent =
+        AionrsAgentManager::new_with_skill_root(ctx.conversation_id, ctx.workspace, config, resume_session, skill_root)
+            .await?;
     Ok(AgentInstance::Aionrs(Arc::new(agent)))
+}
+
+/// Build (or reuse) this conversation's SDK skill root.
+///
+/// The root is stable per conversation and rebuilt idempotently, so skill base
+/// directories the model saw in earlier turns stay readable after a runtime
+/// rebuild or a service restart. It lives inside the session view and is removed
+/// with it when the conversation is deleted.
+pub(crate) async fn prepare_isolated_skill_root(
+    manager: &AcpSkillManager,
+    data_dir: &Path,
+    user_id: &str,
+    conversation_id: &str,
+    workspace: &Path,
+    names: &[String],
+    workspace_names: Option<&[String]>,
+) -> Result<Option<PathBuf>, AgentError> {
+    let Some(workspace_names) = workspace_names else {
+        return Ok(None);
+    };
+    let skills: Vec<_> = manager
+        .resolve_skill_snapshot_dirs(user_id, names, Some(workspace), Some(workspace_names))
+        .await
+        .into_iter()
+        .map(|skill| ResolvedAgentSkill {
+            name: skill.name,
+            source_path: skill.path.into(),
+        })
+        .collect();
+    rebuild_aionrs_skill_root(data_dir, user_id, conversation_id, &skills)
+        .await
+        .map(Some)
+        .map_err(|err| AgentError::internal(format!("Could not prepare SDK skill root: {err}")))
 }
 
 fn extract_text_content(content_str: &str) -> String {

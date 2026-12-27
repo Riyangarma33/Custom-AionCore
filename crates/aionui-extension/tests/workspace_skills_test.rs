@@ -79,6 +79,19 @@ async fn test_scan_workspace_skills_detects_candidate_directories() {
     assert_eq!(names, vec!["ops-aws", "ops-gcp", "ops-k8s", "ops-security"]);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn test_workspace_scan_rejects_manifest_symlink_outside_workspace() {
+    let tmp = TempDir::new().unwrap();
+    let outside = tmp.path().join("outside");
+    write_skill_file(&outside, Some("outside"), "Outside", "Outside body");
+    let workspace = tmp.path().join("workspace");
+    let skill_dir = workspace.join(".claude/skills/linked");
+    fs::create_dir_all(&skill_dir).unwrap();
+    std::os::unix::fs::symlink(outside.join(SKILL_MD), skill_dir.join(SKILL_MD)).unwrap();
+    assert!(scan_workspace_skills(&workspace).await.is_empty());
+}
+
 #[tokio::test]
 async fn test_ascending_search_stops_at_workspace_boundary_without_git() {
     let tmp = TempDir::new().unwrap();
