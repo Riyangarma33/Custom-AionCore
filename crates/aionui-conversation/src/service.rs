@@ -509,19 +509,14 @@ impl ConversationService {
                 .await
                 .map_err(|_| "conversation unavailable")?
                 .ok_or("conversation unavailable")?;
-            let page = self
-                .conversation_repo
-                .list_messages_page(
-                    user_id,
-                    conversation_id,
-                    &MessagePageParams {
-                        limit: 32,
-                        direction: MessagePageDirection::InitialLatest,
-                    },
-                )
+            let messages = self
+                .suggestion_source_messages(user_id, conversation_id, conversation.r#type == "aionrs")
                 .await
                 .map_err(|_| "context unavailable")?;
-            let context = crate::suggestions::build_context(&page.items);
+            if messages.last().map(|row| row.id.as_str()) != running.source_message_id.as_deref() {
+                return Err("source changed before context construction");
+            }
+            let context = crate::suggestions::build_context(&messages);
             let authorized = self
                 .read_suggestions(user_id, conversation_id)
                 .await
@@ -635,6 +630,41 @@ impl ConversationService {
         Ok(())
     }
 
+    /// Cursor through informational-only pages; stop on the first real boundary.
+    /// The hard cap bounds work for pathological histories and fails closed.
+    async fn suggestion_source_messages(
+        &self,
+        user_id: &str,
+        conversation_id: &str,
+        native: bool,
+    ) -> Result<Vec<aionui_db::models::MessageRow>, ConversationError> {
+        let mut direction = MessagePageDirection::InitialLatest;
+        let mut messages = Vec::new();
+        for _ in 0..128 {
+            let page = self
+                .conversation_repo
+                .list_messages_page(user_id, conversation_id, &MessagePageParams { limit: 32, direction })
+                .await?;
+            let Some(first) = page.items.first() else {
+                return Ok(Vec::new());
+            };
+            direction = MessagePageDirection::Before { cursor: first.into() };
+            let mut older = page.items;
+            older.append(&mut messages);
+            messages = older;
+            match crate::suggestions::source_index(&messages, native) {
+                Ok(Some(index)) => {
+                    messages.truncate(index + 1);
+                    return Ok(messages);
+                }
+                Ok(None) => return Ok(Vec::new()),
+                Err(()) if !page.has_more_before => return Ok(Vec::new()),
+                Err(()) => {}
+            }
+        }
+        Ok(Vec::new())
+    }
+
     /// Read disposable suggestions without invoking a model or writing storage.
     pub async fn read_suggestions(
         &self,
@@ -654,51 +684,17 @@ impl ConversationService {
             && conversation.status.as_deref() != Some("running")
             && team_id_from_extra(&conversation.extra).is_none();
         if !active {
-            crate::suggestions::invalidate(user_id, conversation_id);
+            if self.runtime_state.lifecycle_for(conversation_id) == crate::runtime_state::RuntimeLifecycleState::Active
+                && team_id_from_extra(&conversation.extra).is_none()
+            {
+                return Ok(crate::suggestions::suppressed(user_id, conversation_id));
+            }
             return Ok(crate::suggestions::read(user_id, conversation_id, None));
         }
-        let page = self
-            .conversation_repo
-            .list_messages_page(
-                user_id,
-                conversation_id,
-                &MessagePageParams {
-                    limit: 32,
-                    direction: MessagePageDirection::InitialLatest,
-                },
-            )
+        let messages = self
+            .suggestion_source_messages(user_id, conversation_id, conversation.r#type == "aionrs")
             .await?;
-        // Successful informational tips can arrive after final text (for example
-        // cache diagnostics). They are not a new conversational boundary. Never
-        // skip user, tool, thinking, warning/error, hidden, or unfinished rows.
-        let source = page
-            .items
-            .iter()
-            .rev()
-            .find(|message| {
-                !(message.r#type == "tips"
-                    && !message.hidden
-                    && message.position.as_deref() == Some("left")
-                    && message.status.as_deref() == Some("finish")
-                    && serde_json::from_str::<serde_json::Value>(&message.content)
-                        .ok()
-                        .is_some_and(|value| value["type"] == "success"))
-            })
-            .filter(|message| {
-                !message.hidden
-                    && message.r#type == "text"
-                    && message.position.as_deref() == Some("left")
-                    && message.status.as_deref() == Some("finish")
-                    && serde_json::from_str::<serde_json::Value>(&message.content)
-                        .ok()
-                        .and_then(|value| {
-                            value
-                                .get("content")
-                                .and_then(|text| text.as_str())
-                                .map(|text| !text.trim().is_empty())
-                        })
-                        .unwrap_or(false)
-            });
+        let source = messages.last();
         let revision = source.map(|message| {
             // Include content in the revision so in-place persistence updates cannot
             // retain a suggestion for an earlier version of the same message.
@@ -709,11 +705,11 @@ impl ConversationService {
         });
         // The repository read yielded: a turn/cancel/delete may have started
         // while it was outstanding. Do not expose the previously eligible source.
-        if self.runtime_state.lifecycle_for(conversation_id) != crate::runtime_state::RuntimeLifecycleState::Active
-            || self.runtime_state.active_turn_id_for(conversation_id).is_some()
-        {
-            crate::suggestions::invalidate(user_id, conversation_id);
+        if self.runtime_state.lifecycle_for(conversation_id) != crate::runtime_state::RuntimeLifecycleState::Active {
             return Ok(crate::suggestions::read(user_id, conversation_id, None));
+        }
+        if self.runtime_state.active_turn_id_for(conversation_id).is_some() {
+            return Ok(crate::suggestions::suppressed(user_id, conversation_id));
         }
         Ok(crate::suggestions::read(
             user_id,
@@ -4356,7 +4352,6 @@ impl ConversationService {
                 reason: "Message content must not be empty".into(),
             });
         }
-        crate::suggestions::invalidate(user_id, conversation_id);
         let send_started_at = now_ms();
 
         // Verify conversation exists and belongs to user
@@ -4415,6 +4410,16 @@ impl ConversationService {
         let resolved = self
             .resolve_message_attachments(user_id, &content_with_sessions, &req.files)
             .await?;
+
+        // Preserve only a potential native informational command. Its persisted
+        // structured result must still verify successfully before chips return.
+        if row.r#type != "aionrs"
+            || req.hidden
+            || !resolved.files.is_empty()
+            || !matches!(resolved.content.trim(), "/context" | "/context all")
+        {
+            crate::suggestions::invalidate(user_id, conversation_id);
+        }
 
         // ── Mid-turn delivery (B5, spec §4.3) ────────────────────────────
         // An ACTIVE turn + a backend that supports mid-turn delivery → the
@@ -4498,7 +4503,10 @@ impl ConversationService {
             status: Some("finish".into()),
             hidden: req.hidden,
             created_at: now_ms(),
-            backend_turn_id: None,
+            // Native informational reports are linked by turn identity, not
+            // engine msg_id (the orchestrator allocates a separate stream id).
+            backend_turn_id: (row.r#type == "aionrs" && matches!(resolved.content.trim(), "/context" | "/context all"))
+                .then(|| turn_id.clone()),
         };
         if !self
             .runtime_persistence()

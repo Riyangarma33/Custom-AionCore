@@ -8,11 +8,40 @@ use crate::protocol::events::{
 
 pub struct BackendOutputSink {
     event_tx: broadcast::Sender<AgentStreamEvent>,
+    context_request: std::sync::Mutex<Option<(String, String)>>,
+}
+
+/// Execution-local identity; dropping the guard also resets on cancellation/unwind.
+pub(crate) struct ContextRequestGuard<'a>(&'a BackendOutputSink);
+impl Drop for ContextRequestGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.context_request.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
 
 impl BackendOutputSink {
     pub fn new(event_tx: broadcast::Sender<AgentStreamEvent>) -> Self {
-        Self { event_tx }
+        Self {
+            event_tx,
+            context_request: std::sync::Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn context_request(
+        &self,
+        blocks: &[aion_types::message::ContentBlock],
+        turn_id: &str,
+    ) -> ContextRequestGuard<'_> {
+        let request = match blocks {
+            [aion_types::message::ContentBlock::Text { text }]
+                if matches!(text.trim(), "/context" | "/context all") =>
+            {
+                Some((text.trim().to_owned(), turn_id.to_owned()))
+            }
+            _ => None,
+        };
+        *self.context_request.lock().unwrap_or_else(|e| e.into_inner()) = request;
+        ContextRequestGuard(self)
     }
 
     fn internal_call_id(tool_use_id: &str) -> Option<String> {
@@ -141,17 +170,19 @@ impl OutputSink for BackendOutputSink {
     }
 
     fn emit_error(&self, msg: &str) {
+        self.context_request.lock().unwrap_or_else(|e| e.into_inner()).take();
         let _ = self
             .event_tx
             .send(AgentStreamEvent::Error(ErrorEventData::legacy(msg, None)));
     }
 
     fn emit_info(&self, msg: &str) {
+        let request = self.context_request.lock().unwrap_or_else(|e| e.into_inner()).take();
         let _ = self.event_tx.send(AgentStreamEvent::Tips(TipsEventData {
             content: msg.to_owned(),
             tip_type: TipType::Success,
-            code: None,
-            params: None,
+            code: request.as_ref().map(|_| "aionrs.context.report".to_owned()),
+            params: request.map(|(request, turn_id)| serde_json::json!({ "request": request, "turn_id": turn_id })),
             supersedes_key: None,
         }));
     }
@@ -164,6 +195,46 @@ mod tests {
     fn make_sink() -> (BackendOutputSink, broadcast::Receiver<AgentStreamEvent>) {
         let (tx, rx) = broadcast::channel(16);
         (BackendOutputSink::new(tx), rx)
+    }
+
+    #[test]
+    fn context_identity_is_execution_local_and_requires_exact_engine_input() {
+        use aion_types::message::ContentBlock;
+        let (sink, mut rx) = make_sink();
+        for input in [
+            "/context",
+            "/context all",
+            "/context invalid",
+            "/context\n[Attached files]\na.txt",
+            "hello",
+        ] {
+            let blocks = vec![ContentBlock::Text { text: input.into() }];
+            {
+                let _scope = sink.context_request(&blocks, "user-id");
+                sink.emit_info("Report without English heading");
+                let AgentStreamEvent::Tips(tip) = rx.try_recv().unwrap() else {
+                    panic!()
+                };
+                assert_eq!(tip.code.is_some(), matches!(input, "/context" | "/context all"));
+                if tip.code.is_some() {
+                    assert_eq!(tip.params.unwrap()["turn_id"], "user-id");
+                }
+            }
+            sink.emit_info("Unrelated info");
+            let AgentStreamEvent::Tips(tip) = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            assert!(tip.code.is_none());
+        }
+        let blocks = vec![ContentBlock::Text {
+            text: "/context".into(),
+        }];
+        drop(sink.context_request(&blocks, "cancelled"));
+        sink.emit_info("After cancellation");
+        let AgentStreamEvent::Tips(tip) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(tip.code.is_none());
     }
 
     #[test]

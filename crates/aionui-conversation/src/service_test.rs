@@ -1579,6 +1579,72 @@ async fn finished_user_turn_automatically_attempts_suggestions_without_browser()
 }
 
 #[tokio::test]
+async fn context_suggestions_survive_processing_and_paginated_repeated_reports() {
+    let (svc, _, repo, _) = make_service();
+    let owner = "context-preservation-owner";
+    let mut request = make_create_req();
+    request.r#type = Some(AgentType::Aionrs);
+    let conv = svc.create(owner, request).await.unwrap();
+    let answer = MessageRow {
+        id: "context-prior-answer".into(),
+        conversation_id: conv.id.clone(),
+        msg_id: None,
+        r#type: "text".into(),
+        content: json!({"content":"Original answer"}).to_string(),
+        position: Some("left".into()),
+        status: Some("finish".into()),
+        hidden: false,
+        created_at: 1,
+        backend_turn_id: None,
+    };
+    repo.insert_message(owner, &answer).await.unwrap();
+    let initial = svc.read_suggestions(owner, &conv.id).await.unwrap();
+    let (_flight, running) = crate::suggestions::begin(owner, &conv.id, &initial).unwrap();
+    let ready =
+        crate::suggestions::publish(owner, &conv.id, running.generation, Ok(vec!["Tell me more".into()])).unwrap();
+    let claim = svc
+        .runtime_state()
+        .try_claim_turn(&conv.id, "context-test-turn")
+        .unwrap();
+    for _ in 0..3 {
+        let hidden = svc.read_suggestions(owner, &conv.id).await.unwrap();
+        assert!(!hidden.eligible);
+        assert!(hidden.choices.is_empty());
+    }
+    drop(claim);
+    for index in 0..40 {
+        let user_id = format!("context-command-{index}");
+        let mut user = answer.clone();
+        user.id = user_id.clone();
+        user.position = Some("right".into());
+        user.created_at = 2 + index * 2;
+        user.content = json!({"content":"/context"}).to_string();
+        user.backend_turn_id = Some(format!("turn-{index}"));
+        repo.insert_message(owner, &user).await.unwrap();
+        let mut report = answer.clone();
+        report.id = format!("context-report-{index}");
+        report.r#type = "tips".into();
+        report.created_at = 3 + index * 2;
+        report.backend_turn_id = Some(format!("turn-{index}"));
+        report.content = json!({"type":"success", "code":"aionrs.context.report",
+            "params":{"request":"/context", "turn_id":format!("turn-{index}")}})
+        .to_string();
+        repo.insert_message(owner, &report).await.unwrap();
+    }
+    let restored = svc.read_suggestions(owner, &conv.id).await.unwrap();
+    assert!(restored.eligible);
+    assert_eq!(ready.generation, restored.generation);
+    assert_eq!(ready.choices, restored.choices);
+    let mut invalid = answer.clone();
+    invalid.id = "invalid-context".into();
+    invalid.created_at = 100;
+    invalid.position = Some("right".into());
+    invalid.content = json!({"content":"/context invalid"}).to_string();
+    repo.insert_message(owner, &invalid).await.unwrap();
+    assert!(!svc.read_suggestions(owner, &conv.id).await.unwrap().eligible);
+}
+
+#[tokio::test]
 async fn automatic_suggestions_attempt_once_and_reads_do_not_retry() {
     let (svc, bus, repo, _) = make_service();
     let conversation = svc.create("auto-suggestions-owner", make_create_req()).await.unwrap();
@@ -4451,6 +4517,25 @@ async fn wait_for_turn_released(svc: &ConversationService, conversation_id: &str
     })
     .await
     .expect("turn should release runtime claim");
+}
+
+#[tokio::test]
+async fn context_send_persists_turn_anchor_independent_of_engine_message_id() {
+    let (svc, _, repo, _) = make_service();
+    let manager: Arc<dyn IWorkerTaskManager> = Arc::new(MockTaskManager::new());
+    let mut create = make_create_req();
+    create.r#type = Some(AgentType::Aionrs);
+    let conv = svc.create("context-anchor-owner", create).await.unwrap();
+    let mut request = make_send_req();
+    request.content = "/context all".into();
+    let response = svc
+        .send_message("context-anchor-owner", &conv.id, request, &manager)
+        .await
+        .unwrap();
+    let messages = repo.messages.lock().unwrap();
+    let user = messages.iter().find(|message| message.id == response.msg_id).unwrap();
+    assert_eq!(user.backend_turn_id.as_deref(), Some(response.turn_id.as_str()));
+    assert_ne!(user.id, response.turn_id);
 }
 
 #[tokio::test]

@@ -190,6 +190,7 @@ fn build_aionrs_final_input_dump_value(
 pub struct AionrsAgentManager {
     runtime: AgentRuntime,
     engine: Mutex<AgentEngine>,
+    output_sink: Arc<BackendOutputSink>,
     /// Static slash command metadata captured at bootstrap so UI lookups do
     /// not wait behind an active `engine.run()` turn.
     slash_commands: Vec<SlashCommandItem>,
@@ -238,7 +239,8 @@ impl AionrsAgentManager {
         isolated_skill_root: Option<PathBuf>,
     ) -> Result<Self, AgentError> {
         let runtime = AgentRuntime::new(conversation_id.clone(), workspace.clone(), 128);
-        let sink: Arc<dyn OutputSink> = Arc::new(BackendOutputSink::new(runtime.event_sender()));
+        let output_sink = Arc::new(BackendOutputSink::new(runtime.event_sender()));
+        let sink: Arc<dyn OutputSink> = output_sink.clone();
         let runtime_env = config_extra.runtime_env.clone();
         let final_input_dump = config_extra
             .prompt_dump_dir
@@ -322,6 +324,7 @@ impl AionrsAgentManager {
         Ok(Self {
             runtime,
             engine: Mutex::new(engine),
+            output_sink,
             slash_commands,
             mcp_managers: result.mcp_managers,
             approval_manager,
@@ -466,7 +469,8 @@ impl IAgentTask for AionrsAgentManager {
             .send(AgentStreamEvent::BackendTurnBound(turn_anchor.clone()));
 
         let mut engine = self.engine.lock().await;
-        engine.set_next_turn_id(Some(turn_anchor));
+        engine.set_next_turn_id(Some(turn_anchor.clone()));
+        let _command_scope = self.output_sink.context_request(&content_blocks, &turn_anchor);
 
         let result = tokio::select! {
             res = engine.run_with_blocks(content_blocks, &data.msg_id) => Some(res),

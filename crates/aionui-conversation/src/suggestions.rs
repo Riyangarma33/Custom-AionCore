@@ -51,6 +51,20 @@ pub(crate) fn invalidate(user_id: &str, conversation_id: &str) {
     cache.entries.remove(&(user_id.to_owned(), conversation_id.to_owned()));
 }
 
+/// Hide during processing without destroying retained choices or changing their token.
+/// Ordinary sends still invalidate at the send boundary; this is not eligibility.
+pub(crate) fn suppressed(user_id: &str, conversation_id: &str) -> ConversationSuggestionResponse {
+    let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = cache.entries.get(&(user_id.to_owned(), conversation_id.to_owned())) {
+        let mut value = entry.value.clone();
+        value.eligible = false;
+        value.choices.clear();
+        return value;
+    }
+    drop(cache);
+    read(user_id, conversation_id, None)
+}
+
 pub(crate) fn read(
     user_id: &str,
     conversation_id: &str,
@@ -201,6 +215,53 @@ pub(crate) fn publish(
     Some(entry.value.clone())
 }
 
+/// Resolve only completed native informational command pairs. A marker without its
+/// adjacent matching user row needs an older page; every other boundary stops us.
+pub(crate) fn source_index(messages: &[aionui_db::models::MessageRow], native: bool) -> Result<Option<usize>, ()> {
+    let mut index = messages.len();
+    while index > 0 {
+        index -= 1;
+        let row = &messages[index];
+        let value: serde_json::Value = serde_json::from_str(&row.content).unwrap_or_default();
+        if row.hidden || row.position.as_deref() != Some("left") || row.status.as_deref() != Some("finish") {
+            return Ok(None);
+        }
+        if row.r#type == "tips" && value["type"] == "success" {
+            if native && value["code"] == "aionrs.context.report" {
+                let Some(request) = value["params"]["request"].as_str() else {
+                    return Ok(None);
+                };
+                if !matches!(request, "/context" | "/context all") {
+                    return Ok(None);
+                }
+                if index == 0 {
+                    return Err(());
+                }
+                let user = &messages[index - 1];
+                let content: serde_json::Value = serde_json::from_str(&user.content).unwrap_or_default();
+                if user.hidden
+                    || user.r#type != "text"
+                    || user.position.as_deref() != Some("right")
+                    || user.status.as_deref() != Some("finish")
+                    || content["content"].as_str().map(str::trim) != Some(request)
+                    || row.backend_turn_id.is_none()
+                    || user.backend_turn_id != row.backend_turn_id
+                    || value["params"]["turn_id"].as_str() != row.backend_turn_id.as_deref()
+                {
+                    return Ok(None);
+                }
+                index -= 1;
+            }
+            continue;
+        }
+        return Ok(
+            (row.r#type == "text" && value["content"].as_str().is_some_and(|text| !text.trim().is_empty()))
+                .then_some(index),
+        );
+    }
+    Err(())
+}
+
 pub(crate) fn build_context(messages: &[aionui_db::models::MessageRow]) -> String {
     let text_rows: Vec<_> = messages
         .iter()
@@ -261,6 +322,74 @@ pub(crate) fn validate_choices(choices: Vec<String>) -> Result<Vec<String>, &'st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(id: &str, text: &str, right: bool) -> aionui_db::models::MessageRow {
+        aionui_db::models::MessageRow {
+            id: id.into(),
+            conversation_id: "context-test".into(),
+            msg_id: None,
+            r#type: "text".into(),
+            content: serde_json::json!({"content": text}).to_string(),
+            position: Some(if right { "right" } else { "left" }.into()),
+            status: Some("finish".into()),
+            hidden: false,
+            created_at: 1,
+            backend_turn_id: None,
+        }
+    }
+
+    #[test]
+    fn context_reports_require_native_identity_and_matching_user_message() {
+        let answer = row("answer", "Prior answer", false);
+        let mut user = row("command", "/context all", true);
+        user.backend_turn_id = Some("turn".into());
+        let mut report = row("report", "localized report", false);
+        report.r#type = "tips".into();
+        report.backend_turn_id = Some("turn".into());
+        report.content = serde_json::json!({"type":"success", "code":"aionrs.context.report",
+            "params":{"request":"/context all", "turn_id":"turn"}})
+        .to_string();
+        let mut rows = vec![answer, user, report];
+        assert_eq!(source_index(&rows, true), Ok(Some(0)));
+        assert_eq!(source_index(&rows, false), Ok(None));
+        assert_eq!(source_index(&rows[2..], true), Err(()));
+        assert_eq!(build_context(&rows[..=0]), "Prior answer");
+        rows[1].backend_turn_id = Some("wrong-turn".into());
+        assert_eq!(source_index(&rows, true), Ok(None));
+        rows[1].backend_turn_id = Some("turn".into());
+        for boundary in ["tool_call", "thinking", "error", "text"] {
+            let mut blocked = rows.clone();
+            blocked.push(row("boundary", "stop", true));
+            blocked.last_mut().unwrap().r#type = boundary.into();
+            assert_eq!(source_index(&blocked, true), Ok(None));
+        }
+        rows[1].hidden = true;
+        assert_eq!(source_index(&rows, true), Ok(None));
+    }
+
+    #[test]
+    fn temporary_suppression_retains_choices_and_source_token() {
+        let initial = read("context-cache", "conv", Some(("answer", "rev")));
+        let (_flight, running) = begin("context-cache", "conv", &initial).unwrap();
+        let ready = publish(
+            "context-cache",
+            "conv",
+            running.generation,
+            Ok(vec!["Explain more".into()]),
+        )
+        .unwrap();
+        for _ in 0..3 {
+            let hidden = suppressed("context-cache", "conv");
+            assert!(!hidden.eligible);
+            assert!(hidden.choices.is_empty());
+        }
+        let restored = read("context-cache", "conv", Some(("answer", "rev")));
+        assert_eq!(ready.generation, restored.generation);
+        assert_eq!(ready.choices, restored.choices);
+        assert_eq!(ready.source_revision, restored.source_revision);
+        invalidate("context-cache", "conv");
+        assert!(publish("context-cache", "conv", running.generation, Ok(vec![])).is_none());
+    }
 
     #[test]
     fn multilingual_labels_are_bounded_by_characters_not_bytes() {
