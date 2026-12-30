@@ -473,18 +473,23 @@ async fn suggestions_read_is_owner_scoped_model_free_and_does_not_write_messages
     assert!(first.eligible);
     assert_eq!(first.outcome, SuggestionOutcome::Unsupported);
     let claim = runtime.try_claim_turn(&conversation.id, "new-turn").unwrap();
-    assert!(!svc.read_suggestions(USER_ID, &conversation.id).await.unwrap().eligible);
+    for _ in 0..2 {
+        let suppressed = svc.read_suggestions(USER_ID, &conversation.id).await.unwrap();
+        assert!(!suppressed.eligible);
+        assert!(suppressed.choices.is_empty());
+        assert_eq!(suppressed.generation, first.generation);
+    }
     drop(claim);
-    // The live turn invalidated the prior source generation even though the
-    // persisted answer row has not changed in this fixture.
-    assert!(
-        svc.read_suggestions(USER_ID, &conversation.id)
-            .await
-            .unwrap()
-            .generation
-            > first.generation
-    );
+    // A runtime claim alone temporarily suppresses suggestions. Without an
+    // accepted send or changed source, reads must not destroy the cached token.
     let reopened = svc.read_suggestions(USER_ID, &conversation.id).await.unwrap();
+    assert!(reopened.eligible);
+    assert!(!reopened.cache_miss);
+    assert_eq!(reopened.epoch, first.epoch);
+    assert_eq!(reopened.generation, first.generation);
+    assert_eq!(reopened.source_message_id, first.source_message_id);
+    assert_eq!(reopened.source_revision, first.source_revision);
+    assert_eq!(reopened.choices, first.choices);
     assert_eq!(
         svc.read_suggestions(USER_ID, &conversation.id)
             .await
